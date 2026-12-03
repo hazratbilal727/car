@@ -1,27 +1,27 @@
-import { Award, ChevronRight, Coins, Home, RotateCcw, Sparkles, Trophy } from 'lucide-react';
-import { getCarSpec, getGameModeSpec } from '../../data/cars';
+import { Award, CheckCircle2, ChevronRight, Coins, Home, RotateCcw, Sparkles } from 'lucide-react';
+import { getCarSpec, getDrivingModeSpec } from '../../data/cars';
 import { ACHIEVEMENTS } from '../../data/progression';
 import { getTrackSpec, TRACK_SPECS } from '../../data/tracks';
 import { useGameStore } from '../../store/gameStore';
 import { usePlayerStore } from '../../store/playerStore';
 import { soundEngine } from '../../systems/audio/SoundEngine';
-import { formatOrdinal, formatRaceTime } from '../../utils/format';
+import { formatDuration } from '../../utils/format';
 
 export function ResultsScreen() {
   const lastResult = useGameStore((s) => s.lastResult);
   const rewardMeta = useGameStore((s) => s.lastRewardMeta);
-  const restartRace = useGameStore((s) => s.restartRace);
-  const startRace = useGameStore((s) => s.startRace);
+  const restartDrive = useGameStore((s) => s.restartDrive);
+  const startDrive = useGameStore((s) => s.startDrive);
   const setScreen = useGameStore((s) => s.setScreen);
   const unlockedTracks = usePlayerStore((s) => s.unlockedTracks);
 
   if (!lastResult) return null;
 
-  const track = getTrackSpec(lastResult.trackId);
+  const world = getTrackSpec(lastResult.trackId);
   const car = getCarSpec(lastResult.carId);
-  const mode = getGameModeSpec(lastResult.mode);
+  const mode = getDrivingModeSpec(lastResult.mode);
 
-  const nextUnlockedTrack =
+  const nextUnlockedWorld =
     unlockedTracks[(unlockedTracks.indexOf(lastResult.trackId) + 1) % unlockedTracks.length] ??
     TRACK_SPECS[0].id;
 
@@ -31,55 +31,45 @@ export function ResultsScreen() {
         <div className="flex items-start justify-between border-b border-white/10 pb-4">
           <div>
             <div className="text-xs text-slate-400">
-              {mode.name} · {track.name} · {car.name}
+              {mode.name} · {world.name} · {car.name}
             </div>
             <h2 className="font-display text-3xl font-bold text-white mt-1">
-              {mode.isDriftMode
-                ? 'Drift Session Complete'
-                : lastResult.totalRacers > 1
-                ? `Finished ${formatOrdinal(lastResult.position)}`
-                : 'Session Complete'}
+              Driving Session Summary
             </h2>
           </div>
 
-          <div className="flex items-center gap-2 bg-amber-500/15 border border-amber-500/40 rounded-lg px-3.5 py-2">
-            <Trophy className="w-5 h-5 text-amber-400" />
-            <span className="font-display text-xl font-bold text-amber-300">
-              {mode.isDriftMode
-                ? `${lastResult.driftScore.toLocaleString()} PTS`
-                : formatOrdinal(lastResult.position)}
+          <div className="flex items-center gap-2 bg-emerald-500/15 border border-emerald-500/40 rounded-lg px-3.5 py-2">
+            <CheckCircle2 className="w-5 h-5 text-emerald-400" />
+            <span className="font-display text-sm font-bold text-emerald-300">
+              {lastResult.cleanDrivingPct}% CLEAN
             </span>
           </div>
         </div>
 
-        {/* Key Race Telemetry Grid */}
+        {/* Driving Simulation Telemetry Grid */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div className="bg-white/5 border border-white/10 rounded-lg p-3">
-            <div className="text-[11px] text-slate-400">Total Time</div>
+            <div className="text-[11px] text-slate-400">Drive Duration</div>
             <div className="font-mono-num text-base font-bold text-white mt-1">
-              {formatRaceTime(lastResult.totalTimeMs)}
+              {formatDuration(lastResult.totalTimeMs)}
             </div>
           </div>
           <div className="bg-white/5 border border-white/10 rounded-lg p-3">
-            <div className="text-[11px] text-slate-400">
-              Best Lap {lastResult.isNewBestLap && <span className="text-emerald-400">NEW</span>}
-            </div>
+            <div className="text-[11px] text-slate-400">Distance Driven</div>
             <div className="font-mono-num text-base font-bold text-sky-300 mt-1">
-              {formatRaceTime(lastResult.bestLapMs)}
+              {lastResult.distanceKm.toFixed(2)} km
             </div>
           </div>
           <div className="bg-white/5 border border-white/10 rounded-lg p-3">
-            <div className="text-[11px] text-slate-400">
-              Drift Score {lastResult.isNewBestDrift && <span className="text-emerald-400">NEW</span>}
+            <div className="text-[11px] text-slate-400">Bays Parked</div>
+            <div className="font-mono-num text-base font-bold text-emerald-300 mt-1">
+              {lastResult.parksCompleted}
             </div>
+          </div>
+          <div className="bg-white/5 border border-white/10 rounded-lg p-3">
+            <div className="text-[11px] text-slate-400">Landmarks Found</div>
             <div className="font-mono-num text-base font-bold text-amber-300 mt-1">
-              {lastResult.driftScore.toLocaleString()}
-            </div>
-          </div>
-          <div className="bg-white/5 border border-white/10 rounded-lg p-3">
-            <div className="text-[11px] text-slate-400">Top Speed</div>
-            <div className="font-mono-num text-base font-bold text-white mt-1">
-              {lastResult.topSpeedKmh} km/h
+              {lastResult.zonesDiscovered}
             </div>
           </div>
         </div>
@@ -152,22 +142,22 @@ export function ResultsScreen() {
           <button
             onClick={() => {
               soundEngine.playUiClick();
-              restartRace();
+              restartDrive();
             }}
             className="flex items-center justify-center gap-2 bg-white/10 hover:bg-white/15 border border-white/15 text-white font-semibold text-xs py-3 rounded-lg cursor-pointer"
           >
             <RotateCcw className="w-4 h-4" />
-            <span>Retry Race</span>
+            <span>Drive Again</span>
           </button>
 
           <button
             onClick={() => {
               soundEngine.playUiClick(780);
-              startRace(nextUnlockedTrack, lastResult.carId, lastResult.mode);
+              startDrive(nextUnlockedWorld, lastResult.carId, lastResult.mode);
             }}
             className="flex items-center justify-center gap-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-xs py-3 rounded-lg cursor-pointer"
           >
-            <span>Next Circuit</span>
+            <span>Next World</span>
             <ChevronRight className="w-4 h-4" />
           </button>
         </div>

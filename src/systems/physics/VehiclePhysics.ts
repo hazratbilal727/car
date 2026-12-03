@@ -59,6 +59,8 @@ export function computeEffectivePhysics(spec: CarSpec, cfg?: CarCustomization): 
 export interface VehicleRuntime {
   id: string;
   isPlayer: boolean;
+  isTraffic: boolean;
+  trafficLane?: 'same' | 'oncoming';
   body: RAPIER.RigidBody;
   colliderHandle: number;
   physics: EffectiveCarPhysics;
@@ -78,7 +80,7 @@ export interface VehicleRuntime {
   rollAngle: number;
   roadSlopePitch: number;
   suspensionOffset: number;
-  gear: number;
+  gear: number; // -1 = R, 0 = N, 1..6
   rpm: number;
   nitro: number;
   isNitroActive: boolean;
@@ -88,15 +90,8 @@ export interface VehicleRuntime {
   driftIntensity: number;
   damagePct: number;
   nearestTrackIdx: number;
-  lap: number;
-  nextCheckpointIdx: number;
-  checkpointsPassedInLap: number;
-  totalProgressS: number;
-  lapStartElapsedMs: number;
-  lapTimesMs: number[];
-  bestLapMs: number | null;
-  finished: boolean;
-  finishTimeMs: number | null;
+  currentRoadId: string;
+  currentRoadName: string;
 }
 
 export interface PhysicsWorldContext {
@@ -139,6 +134,22 @@ export function createTrackPhysicsWorld(track: BuiltTrack): PhysicsWorldContext 
     quat.setFromAxisAngle(up, yaw);
 
     for (const side of [-1, 1]) {
+      // Leave open drivable mouths along right-shoulder parking bays & left/right road junctions
+      if (
+        side === -1 &&
+        (track.leftJunctionSegments.has(i) || track.leftJunctionSegments.has((i + 1) % samples.length))
+      ) {
+        continue;
+      }
+      if (
+        side === 1 &&
+        (track.bayMouthSegments.has(i) ||
+          track.bayMouthSegments.has((i + 1) % samples.length) ||
+          track.rightJunctionSegments.has(i) ||
+          track.rightJunctionSegments.has((i + 1) % samples.length))
+      ) {
+        continue;
+      }
       const wx = midX + segRight.x * side * colliderCenterOffset;
       const wz = midZ + segRight.z * side * colliderCenterOffset;
       const bodyDesc = RAPIER.RigidBodyDesc.fixed()
@@ -150,6 +161,133 @@ export function createTrackPhysicsWorld(track: BuiltTrack): PhysicsWorldContext 
         .setFriction(0.015);
       const col = world.createCollider(colDesc, body);
       wallColliderHandles.add(col.handle);
+    }
+  }
+
+  // Secondary branch road barrier colliders (skipping open junction mouths)
+  for (const branch of track.roads) {
+    const bSamples = branch.samples;
+    const bHalf = branch.roadWidth * 0.5;
+    const bColliderOffset = bHalf + 1.65 + 0.52;
+    for (let i = 0; i < bSamples.length - 1; i++) {
+      if (branch.openMouthSegments.has(i)) continue;
+      const sA = bSamples[i];
+      const sB = bSamples[i + 1];
+      const dx = sB.position.x - sA.position.x;
+      const dz = sB.position.z - sA.position.z;
+      const segLen = Math.max(1.5, Math.hypot(dx, dz));
+      segDir.set(dx, 0, dz).normalize();
+      segRight.crossVectors(segDir, up).normalize();
+
+      const midX = (sA.position.x + sB.position.x) * 0.5;
+      const midY = (sA.position.y + sB.position.y) * 0.5;
+      const midZ = (sA.position.z + sB.position.z) * 0.5;
+      const yaw = Math.atan2(segDir.x, segDir.z);
+      quat.setFromAxisAngle(up, yaw);
+
+      for (const side of [-1, 1]) {
+        const wx = midX + segRight.x * side * bColliderOffset;
+        const wz = midZ + segRight.z * side * bColliderOffset;
+        const body = world.createRigidBody(
+          RAPIER.RigidBodyDesc.fixed()
+            .setTranslation(wx, midY + 1.0, wz)
+            .setRotation({ x: quat.x, y: quat.y, z: quat.z, w: quat.w })
+        );
+        const col = world.createCollider(
+          RAPIER.ColliderDesc.cuboid(0.52, 2.5, segLen * 0.56)
+            .setRestitution(0.20)
+            .setFriction(0.015),
+          body
+        );
+        wallColliderHandles.add(col.handle);
+      }
+    }
+  }
+
+  // Roundabout inner central island curb colliders + outer perimeter colliders (open at spoke mouths)
+  for (const rb of track.roundabouts) {
+    const rSamples = rb.samples;
+    const rHalf = rb.roadWidth * 0.5;
+    const rColliderOffset = rHalf + 1.65 + 0.52;
+    for (let i = 0; i < rSamples.length; i++) {
+      const sA = rSamples[i];
+      const sB = rSamples[(i + 1) % rSamples.length];
+      const dx = sB.position.x - sA.position.x;
+      const dz = sB.position.z - sA.position.z;
+      const segLen = Math.max(1.2, Math.hypot(dx, dz));
+      segDir.set(dx, 0, dz).normalize();
+      segRight.crossVectors(segDir, up).normalize();
+
+      const midX = (sA.position.x + sB.position.x) * 0.5;
+      const midY = (sA.position.y + sB.position.y) * 0.5;
+      const midZ = (sA.position.z + sB.position.z) * 0.5;
+      const yaw = Math.atan2(segDir.x, segDir.z);
+      quat.setFromAxisAngle(up, yaw);
+
+      for (const side of [-1, 1]) {
+        if (side === 1 && rb.openMouthSegments.has(i)) continue;
+        const wx = midX + segRight.x * side * rColliderOffset;
+        const wz = midZ + segRight.z * side * rColliderOffset;
+        const body = world.createRigidBody(
+          RAPIER.RigidBodyDesc.fixed()
+            .setTranslation(wx, midY + 1.0, wz)
+            .setRotation({ x: quat.x, y: quat.y, z: quat.z, w: quat.w })
+        );
+        const col = world.createCollider(
+          RAPIER.ColliderDesc.cuboid(0.52, 2.5, segLen * 0.58)
+            .setRestitution(0.20)
+            .setFriction(0.015),
+          body
+        );
+        wallColliderHandles.add(col.handle);
+      }
+    }
+  }
+
+  // Outer perimeter & wing colliders around each paved roadside parking bay
+  const wallInnerOffset = halfRoad + 1.85;
+  const bayOutwardEdge = halfRoad + 8.6;
+  const sideWallLen = bayOutwardEdge - wallInnerOffset + 0.4;
+  for (const bay of track.parkingBays) {
+    const startS = samples[bay.startIdx];
+    const midS = samples[bay.midIdx];
+    const endS = samples[bay.endIdx];
+    const baySpan = Math.max(10, startS.position.distanceTo(endS.position));
+    const backYaw = Math.atan2(midS.tangent.x, midS.tangent.z);
+    quat.setFromAxisAngle(up, backYaw);
+
+    const backPosX = midS.position.x + midS.right.x * (bayOutwardEdge + 0.55);
+    const backPosZ = midS.position.z + midS.right.z * (bayOutwardEdge + 0.55);
+    const backBody = world.createRigidBody(
+      RAPIER.RigidBodyDesc.fixed()
+        .setTranslation(backPosX, midS.position.y + 1.0, backPosZ)
+        .setRotation({ x: quat.x, y: quat.y, z: quat.z, w: quat.w })
+    );
+    const backCol = world.createCollider(
+      RAPIER.ColliderDesc.cuboid(0.55, 2.5, baySpan * 0.5 + 0.45)
+        .setRestitution(0.18)
+        .setFriction(0.03),
+      backBody
+    );
+    wallColliderHandles.add(backCol.handle);
+
+    for (const endSample of [startS, endS]) {
+      const sideYaw = Math.atan2(endSample.tangent.x, endSample.tangent.z);
+      quat.setFromAxisAngle(up, sideYaw);
+      const wingCenterX = endSample.position.x + endSample.right.x * (wallInnerOffset + sideWallLen * 0.5);
+      const wingCenterZ = endSample.position.z + endSample.right.z * (wallInnerOffset + sideWallLen * 0.5);
+      const wingBody = world.createRigidBody(
+        RAPIER.RigidBodyDesc.fixed()
+          .setTranslation(wingCenterX, endSample.position.y + 1.0, wingCenterZ)
+          .setRotation({ x: quat.x, y: quat.y, z: quat.z, w: quat.w })
+      );
+      const wingCol = world.createCollider(
+        RAPIER.ColliderDesc.cuboid(sideWallLen * 0.5, 2.5, 0.34)
+          .setRestitution(0.18)
+          .setFriction(0.03),
+        wingBody
+      );
+      wallColliderHandles.add(wingCol.handle);
     }
   }
 
@@ -173,9 +311,17 @@ export function spawnVehicleRigidBody(
   cfg: CarCustomization | undefined,
   position: THREE.Vector3,
   heading: number,
-  nearestTrackIdx: number
+  nearestTrackIdx: number,
+  options?: {
+    isTraffic?: boolean;
+    trafficLane?: 'same' | 'oncoming';
+    physicsOverride?: EffectiveCarPhysics;
+    currentRoadId?: string;
+    currentRoadName?: string;
+  }
 ): VehicleRuntime {
-  const physics = computeEffectivePhysics(spec, cfg);
+  const physics = options?.physicsOverride ?? computeEffectivePhysics(spec, cfg);
+  const isTraffic = Boolean(options?.isTraffic);
   const quat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), heading);
 
   const bodyDesc = RAPIER.RigidBodyDesc.dynamic()
@@ -202,6 +348,8 @@ export function spawnVehicleRigidBody(
   const runtime: VehicleRuntime = {
     id,
     isPlayer,
+    isTraffic,
+    trafficLane: options?.trafficLane,
     body,
     colliderHandle: col.handle,
     physics,
@@ -221,8 +369,8 @@ export function spawnVehicleRigidBody(
     rollAngle: 0,
     roadSlopePitch: 0,
     suspensionOffset: 0,
-    gear: 1,
-    rpm: 950,
+    gear: 0,
+    rpm: 850,
     nitro: 100,
     isNitroActive: false,
     isDrifting: false,
@@ -231,15 +379,8 @@ export function spawnVehicleRigidBody(
     driftIntensity: 0,
     damagePct: 0,
     nearestTrackIdx,
-    lap: 1,
-    nextCheckpointIdx: 0,
-    checkpointsPassedInLap: 0,
-    totalProgressS: 0,
-    lapStartElapsedMs: 0,
-    lapTimesMs: [],
-    bestLapMs: null,
-    finished: false,
-    finishTimeMs: null,
+    currentRoadId: options?.currentRoadId ?? 'main',
+    currentRoadName: options?.currentRoadName ?? 'Main Loop',
   };
 
   ctx.vehiclesByCollider.set(col.handle, runtime);
@@ -270,11 +411,24 @@ export function syncCurrentPose(v: VehicleRuntime) {
 }
 
 export function resetVehicleToTrack(v: VehicleRuntime, track: BuiltTrack) {
-  const s = track.samples[v.nearestTrackIdx];
-  const heading = Math.atan2(-s.tangent.x, -s.tangent.z);
+  const roadSamples = track.getRoadSamples(v.currentRoadId);
+  const roadW = track.getRoadWidth(v.currentRoadId);
+  const safeIdx = THREE.MathUtils.clamp(v.nearestTrackIdx, 0, roadSamples.length - 1);
+  const s = roadSamples[safeIdx];
+  const isOncoming = v.isTraffic && v.trafficLane === 'oncoming';
+  const heading = isOncoming
+    ? Math.atan2(s.tangent.x, s.tangent.z)
+    : Math.atan2(-s.tangent.x, -s.tangent.z);
+  const lateralOffset = isOncoming
+    ? -roadW * 0.25
+    : v.isTraffic
+      ? roadW * 0.23
+      : roadW * 0.22;
+  const laneX = s.position.x + s.right.x * lateralOffset;
+  const laneZ = s.position.z + s.right.z * lateralOffset;
   _quat.setFromAxisAngle(_resetUp, heading);
 
-  v.body.setTranslation({ x: s.position.x, y: s.position.y + 0.04, z: s.position.z }, true);
+  v.body.setTranslation({ x: laneX, y: s.position.y + 0.04, z: laneZ }, true);
   v.body.setRotation({ x: _quat.x, y: _quat.y, z: _quat.z, w: _quat.w }, true);
   v.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
   v.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
@@ -282,7 +436,7 @@ export function resetVehicleToTrack(v: VehicleRuntime, track: BuiltTrack) {
   v.heading = heading;
   v.prevHeading = heading;
   v.currHeading = heading;
-  v.prevPos.set(s.position.x, s.position.y + 0.04, s.position.z);
+  v.prevPos.set(laneX, s.position.y + 0.04, laneZ);
   v.currPos.copy(v.prevPos);
   v.speedMs = 0;
   v.forwardSpeedMs = 0;
@@ -338,12 +492,14 @@ export function stepVehiclePhysics(
   const nitroMult = wantsNitro ? v.physics.nitroPower : 1.0;
   const maxSpd = v.physics.maxSpeedMs * (wantsNitro ? 1.18 : 1.0);
 
-  // Track surface & curb sampling
+  // Track surface & curb sampling across all interconnected roads and roundabouts
   const pos = v.body.translation();
-  const trackSample = track.sampleHeightAt(pos.x, pos.z, v.nearestTrackIdx);
+  const trackSample = track.sampleHeightAt(pos.x, pos.z, v.nearestTrackIdx, v.currentRoadId);
   v.nearestTrackIdx = trackSample.nearestIdx;
-  const halfRoad = track.roadWidth / 2;
-  v.isOnCurb = trackSample.distToCenter > halfRoad - 0.15;
+  v.currentRoadId = trackSample.roadId;
+  v.currentRoadName = trackSample.roadName;
+  const halfRoad = trackSample.roadWidth / 2;
+  v.isOnCurb = trackSample.nearJunctionRadius === 0 && trackSample.distToCenter > halfRoad - 0.15;
 
   // Road grade influence (subtle downhill speed assist / uphill load)
   const forwardRoadSlope = (_fwd.x * trackSample.tangentX + _fwd.z * trackSample.tangentZ) * trackSample.slopeY;
@@ -411,15 +567,35 @@ export function stepVehiclePhysics(
   const dampedAng = THREE.MathUtils.damp(currentAng, targetAngVelY, 13.5, dt);
   v.body.setAngvel({ x: 0, y: dampedAng, z: 0 }, true);
 
-  // Smooth elevation & soft safety containment inside barrier perimeter
+  // Smooth elevation & soft safety containment (expanded across paved parking bays & junction mouths)
   const smoothedY = THREE.MathUtils.damp(pos.y, trackSample.y, 24, dt);
   let nextX = pos.x;
   let nextZ = pos.z;
-  const maxSafeOffset = halfRoad + 2.15;
+
+  const activeRoadSamples = track.getRoadSamples(trackSample.roadId);
+  const nearestSample = activeRoadSamples[Math.min(activeRoadSamples.length - 1, trackSample.nearestIdx)];
+  const toCarX = pos.x - nearestSample.position.x;
+  const toCarZ = pos.z - nearestSample.position.z;
+  const lateralSigned = toCarX * nearestSample.right.x + toCarZ * nearestSample.right.z;
+
+  let activeBayMaxRight = 0;
+  if (trackSample.roadId === 'main') {
+    for (let bi = 0; bi < track.parkingBays.length; bi++) {
+      const bay = track.parkingBays[bi];
+      if (trackSample.nearestIdx >= bay.startIdx && trackSample.nearestIdx <= bay.endIdx) {
+        activeBayMaxRight = bay.maxRightOffset;
+        break;
+      }
+    }
+  }
+
+  let maxSafeOffset =
+    activeBayMaxRight > 0 && lateralSigned > 0 ? activeBayMaxRight : halfRoad + 2.15;
+  if (trackSample.nearJunctionRadius > 0) {
+    maxSafeOffset = Math.max(maxSafeOffset, trackSample.nearJunctionRadius + 2.5);
+  }
+
   if (trackSample.distToCenter > maxSafeOffset) {
-    const nearestSample = track.samples[trackSample.nearestIdx];
-    const toCarX = pos.x - nearestSample.position.x;
-    const toCarZ = pos.z - nearestSample.position.z;
     const d = Math.hypot(toCarX, toCarZ);
     if (d > maxSafeOffset) {
       const clampRatio = maxSafeOffset / d;
@@ -441,19 +617,21 @@ export function stepVehiclePhysics(
   v.pitchAngle = THREE.MathUtils.damp(v.pitchAngle, v.roadSlopePitch + weightPitch, 11, dt);
   v.rollAngle = THREE.MathUtils.damp(v.rollAngle, weightRoll, 11, dt);
 
-  const curbRumble = v.isOnCurb && speed > 5 ? Math.sin(v.wheelRotation * 2.2) * 0.012 : 0;
+  const curbRumble = v.isOnCurb && activeBayMaxRight === 0 && speed > 5 ? Math.sin(v.wheelRotation * 2.2) * 0.012 : 0;
   v.suspensionOffset = THREE.MathUtils.damp(v.suspensionOffset, curbRumble, 18, dt);
 
   // Drifting state detection
   v.isDrifting = speed > 11 && (slipRatio > 0.20 || (input.handbrake && Math.abs(v.steerSmoothed) > 0.18));
   v.driftIntensity = v.isDrifting ? THREE.MathUtils.clamp((slipRatio - 0.14) * 2.3, 0.15, 1.0) : 0;
 
-  // 6-speed transmission + RPM calculation
+  // 6-speed transmission (with N idle when stationary) + RPM calculation
   const prevGear = v.gear;
   const speedKmh = speed * 3.6;
   let nextGear = 1;
-  if (forwardSpeed < -1.0) {
+  if (forwardSpeed < -0.6) {
     nextGear = -1;
+  } else if (speed < 0.35 && input.throttle < 0.05 && input.brake < 0.05) {
+    nextGear = 0;
   } else {
     const thresholds = [0, 42, 84, 132, 184, 238];
     for (let g = 5; g >= 0; g--) {
@@ -469,8 +647,8 @@ export function stepVehiclePhysics(
   const gIdx = Math.max(1, v.gear);
   const bandMin = gIdx === 1 ? 0 : gearBands[gIdx - 1] * 0.72;
   const bandMax = gearBands[gIdx];
-  const bandRatio = THREE.MathUtils.clamp((speedKmh - bandMin) / Math.max(20, bandMax - bandMin), 0, 1);
-  const targetRpm = 950 + bandRatio * 6850 + (wantsNitro ? 420 : 0);
+  const bandRatio = v.gear === 0 ? 0 : THREE.MathUtils.clamp((speedKmh - bandMin) / Math.max(20, bandMax - bandMin), 0, 1);
+  const targetRpm = (v.gear === 0 ? 850 : 950) + bandRatio * 6850 + (wantsNitro ? 420 : 0);
   v.rpm = THREE.MathUtils.damp(v.rpm, Math.min(8200, targetRpm), 12, dt);
 
   return { shiftedGear: prevGear !== nextGear && nextGear > 0 && prevGear > 0 };

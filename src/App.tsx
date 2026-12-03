@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { GameCanvas, TouchInputState } from './components/game/GameCanvas';
-import { ShowroomCanvas } from './components/game/ShowroomCanvas';
+import { ShowroomCanvas, SwitchDirection } from './components/game/ShowroomCanvas';
 import { GameHUD } from './components/ui/GameHUD';
 import {
   DailyRewardModal,
-  LeaderboardModal,
   MissionsModal,
   ProfileModal,
   SettingsModal,
@@ -18,14 +17,15 @@ import { TrackSelection } from './components/ui/TrackSelection';
 import { useGameStore } from './store/gameStore';
 import { usePlayerStore } from './store/playerStore';
 
-type ActiveModal = 'none' | 'daily' | 'missions' | 'leaderboard' | 'settings' | 'profile';
+type ActiveModal = 'none' | 'daily' | 'missions' | 'settings' | 'profile';
 
 export default function App() {
   const screen = useGameStore((s) => s.screen);
-  const racePhase = useGameStore((s) => s.racePhase);
+  const drivePhase = useGameStore((s) => s.drivePhase);
   const selectedCarId = usePlayerStore((s) => s.selectedCarId);
 
   const [previewCarId, setPreviewCarId] = useState(selectedCarId);
+  const [switchDirection, setSwitchDirection] = useState<SwitchDirection>('none');
   const [modal, setModal] = useState<ActiveModal>('none');
 
   const touchInputRef = useRef<TouchInputState>({
@@ -35,13 +35,31 @@ export default function App() {
     brake: false,
     handbrake: false,
     nitro: false,
+    horn: false,
+    toggleHeadlightsReq: 0,
+    toggleLeftSignalReq: 0,
+    toggleRightSignalReq: 0,
+    toggleHazardReq: 0,
+    finishSessionReq: 0,
   });
 
   useEffect(() => {
     setPreviewCarId(selectedCarId);
   }, [selectedCarId]);
 
-  const isShowroomActive = screen === 'menu' || screen === 'garage' || screen === 'tracks';
+  useEffect(() => {
+    if (screen !== 'garage') {
+      setSwitchDirection('none');
+      setPreviewCarId(selectedCarId);
+    }
+  }, [screen, selectedCarId]);
+
+  const handleChangePreviewCar = (carId: string, direction: SwitchDirection = 'none') => {
+    setSwitchDirection(direction);
+    setPreviewCarId(carId);
+  };
+
+  const isShowroomActive = screen === 'menu' || screen === 'garage' || screen === 'worlds';
 
   return (
     <main className="relative w-screen h-screen overflow-hidden bg-[#080a0f]">
@@ -51,6 +69,7 @@ export default function App() {
         <ShowroomCanvas
           mode={screen === 'garage' ? 'garage' : 'menu'}
           previewCarId={screen === 'garage' ? previewCarId : selectedCarId}
+          switchDirection={screen === 'garage' ? switchDirection : 'none'}
         />
       )}
 
@@ -58,32 +77,39 @@ export default function App() {
         <MainMenu
           onOpenDaily={() => setModal('daily')}
           onOpenMissions={() => setModal('missions')}
-          onOpenLeaderboard={() => setModal('leaderboard')}
           onOpenSettings={() => setModal('settings')}
           onOpenProfile={() => setModal('profile')}
         />
       )}
 
       {screen === 'garage' && (
-        <Garage previewCarId={previewCarId} onChangePreviewCar={setPreviewCarId} />
+        <Garage
+          previewCarId={previewCarId}
+          switchDirection={switchDirection}
+          onChangePreviewCar={handleChangePreviewCar}
+        />
       )}
 
-      {screen === 'tracks' && <TrackSelection />}
+      {screen === 'worlds' && <TrackSelection />}
 
-      {screen === 'racing' && (
+      {screen === 'driving' && (
         <>
           <GameCanvas touchInputRef={touchInputRef} />
           <GameHUD touchInputRef={touchInputRef} />
-          {racePhase === 'paused' && (
-            <PauseMenu onOpenSettings={() => setModal('settings')} />
+          {drivePhase === 'paused' && (
+            <PauseMenu
+              onOpenSettings={() => setModal('settings')}
+              onFinishAndSave={() => {
+                touchInputRef.current.finishSessionReq += 1;
+              }}
+            />
           )}
-          {racePhase === 'finished' && <ResultsScreen />}
+          {drivePhase === 'finished' && <ResultsScreen />}
         </>
       )}
 
       {modal === 'daily' && <DailyRewardModal onClose={() => setModal('none')} />}
       {modal === 'missions' && <MissionsModal onClose={() => setModal('none')} />}
-      {modal === 'leaderboard' && <LeaderboardModal onClose={() => setModal('none')} />}
       {modal === 'settings' && <SettingsModal onClose={() => setModal('none')} />}
       {modal === 'profile' && <ProfileModal onClose={() => setModal('none')} />}
     </main>

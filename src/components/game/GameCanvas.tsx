@@ -1,6 +1,6 @@
 import { MutableRefObject, useEffect, useRef } from 'react';
 import * as THREE from 'three';
-import { CAR_SPECS, getCarSpec, getGameModeSpec, PAINT_COLORS } from '../../data/cars';
+import { CAR_SPECS, getCarSpec, getDrivingModeSpec } from '../../data/cars';
 import { getTrackSpec } from '../../data/tracks';
 import { useGameStore } from '../../store/gameStore';
 import { usePlayerStore } from '../../store/playerStore';
@@ -19,8 +19,12 @@ import {
 } from '../../systems/physics/VehiclePhysics';
 import { ParticlePool } from '../../systems/procedural/ParticlePool';
 import { createProceduralCar, ProceduralCarRig } from '../../systems/procedural/ProceduralCar';
-import { buildProceduralTrack } from '../../systems/procedural/TrackGenerator';
-import { AIDriverProfile, computeAIInput, createAIDriverProfile } from '../../systems/racing/AIController';
+import { buildProceduralTrack, BuiltParkingBay } from '../../systems/procedural/TrackGenerator';
+import {
+  computeTrafficVehicleInput,
+  createTrafficDriverProfile,
+  TrafficDriverProfile,
+} from '../../systems/racing/AIController';
 import {
   applyStudioEnvironment,
   createConfiguredRenderer,
@@ -29,7 +33,7 @@ import {
   resolveEffectiveQuality,
   startPacedLoop,
 } from '../../systems/rendering/rendererUtils';
-import { CarCustomization, RaceResultPayload } from '../../types/game';
+import { CarCustomization, DriveResultPayload, TurnSignalState } from '../../types/game';
 
 export interface TouchInputState {
   left: boolean;
@@ -38,6 +42,12 @@ export interface TouchInputState {
   brake: boolean;
   handbrake: boolean;
   nitro: boolean;
+  horn: boolean;
+  toggleHeadlightsReq: number;
+  toggleLeftSignalReq: number;
+  toggleRightSignalReq: number;
+  toggleHazardReq: number;
+  finishSessionReq: number;
 }
 
 interface GameCanvasProps {
@@ -61,11 +71,11 @@ function lerpAngle(a: number, b: number, t: number): number {
 export function GameCanvas({ touchInputRef }: GameCanvasProps) {
   const mountRef = useRef<HTMLDivElement>(null);
 
-  const raceTrackId = useGameStore((s) => s.raceTrackId);
-  const raceCarId = useGameStore((s) => s.raceCarId);
+  const activeTrackId = useGameStore((s) => s.activeTrackId);
+  const activeCarId = useGameStore((s) => s.activeCarId);
   const activeMode = useGameStore((s) => s.activeMode);
-  const difficulty = useGameStore((s) => s.difficulty);
-  const raceSessionId = useGameStore((s) => s.raceSessionId);
+  const trafficDensity = useGameStore((s) => s.trafficDensity);
+  const driveSessionId = useGameStore((s) => s.driveSessionId);
 
   const qualitySetting = useSettingsStore((s) => s.quality);
 
@@ -76,8 +86,20 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
     let disposed = false;
     let loopHandle: { stop: () => void } | null = null;
     let lastHandledResetCount = useGameStore.getState().resetRequestCount;
+    let lastHeadlightReq = touchInputRef.current.toggleHeadlightsReq;
+    let lastLeftSigReq = touchInputRef.current.toggleLeftSignalReq;
+    let lastRightSigReq = touchInputRef.current.toggleRightSignalReq;
+    let lastHazardReq = touchInputRef.current.toggleHazardReq;
+    let lastFinishReq = touchInputRef.current.finishSessionReq;
 
     const heldKeys: Record<string, boolean> = {};
+    const pendingKeyEvents = {
+      toggleHeadlights: false,
+      toggleLeftSignal: false,
+      toggleRightSignal: false,
+      toggleHazard: false,
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
         e.preventDefault();
@@ -88,19 +110,32 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
         useSettingsStore.getState().cycleCameraMode();
         soundEngine.playUiClick(740);
       }
+      if (e.code === 'KeyL' && !e.repeat) {
+        pendingKeyEvents.toggleHeadlights = true;
+        soundEngine.playUiClick(680);
+      }
+      if (e.code === 'KeyQ' && !e.repeat) {
+        pendingKeyEvents.toggleLeftSignal = true;
+      }
+      if (e.code === 'KeyE' && !e.repeat) {
+        pendingKeyEvents.toggleRightSignal = true;
+      }
+      if (e.code === 'KeyX' && !e.repeat) {
+        pendingKeyEvents.toggleHazard = true;
+      }
       if (e.code === 'KeyR' && !e.repeat) {
         const gs = useGameStore.getState();
-        if (gs.racePhase === 'active') {
+        if (gs.drivePhase === 'active') {
           gs.requestVehicleReset();
           soundEngine.playUiClick(520);
         }
       }
       if (e.code === 'Escape' && !e.repeat) {
         const gs = useGameStore.getState();
-        if (gs.racePhase === 'active' || gs.racePhase === 'countdown') {
-          gs.pauseRace();
-        } else if (gs.racePhase === 'paused') {
-          gs.resumeRace();
+        if (gs.drivePhase === 'active') {
+          gs.pauseDrive();
+        } else if (gs.drivePhase === 'paused') {
+          gs.resumeDrive();
         }
       }
     };
@@ -111,6 +146,7 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
 
     const onBlur = () => {
       for (const k of Object.keys(heldKeys)) heldKeys[k] = false;
+      soundEngine.setHorn(false);
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -123,11 +159,11 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
       await ensureRapierReady();
       if (disposed || !container) return;
 
-      const trackSpec = getTrackSpec(raceTrackId);
-      const modeSpec = getGameModeSpec(activeMode);
+      const trackSpec = getTrackSpec(activeTrackId);
+      const modeSpec = getDrivingModeSpec(activeMode);
       const playerState = usePlayerStore.getState();
-      const playerCarSpec = getCarSpec(raceCarId);
-      const playerCarCfg = playerState.carConfigs[raceCarId];
+      const playerCarSpec = getCarSpec(activeCarId);
+      const playerCarCfg = playerState.carConfigs[activeCarId];
 
       const isSoftwareGl = detectSoftwareGl();
       const quality = resolveEffectiveQuality(qualitySetting, isSoftwareGl);
@@ -176,82 +212,265 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
       );
       scene.add(hemiLight);
 
-      // Build Track + Rapier Physics World
+      // Build Driving Environment + Rapier Physics World
       const track = buildProceduralTrack(trackSpec, renderer, quality);
       scene.add(track.group);
 
       const physicsCtx = createTrackPhysicsWorld(track);
-      const particles = new ParticlePool(isSoftwareGl ? 100 : 260);
+      const particles = new ParticlePool(isSoftwareGl ? 100 : 240);
       scene.add(particles.mesh);
 
-      // Spawn Player + AI Racers on Starting Grid
-      const totalLaps = modeSpec.laps;
-      const vehicles: VehicleRuntime[] = [];
-      const rigs = new Map<string, ProceduralCarRig>();
-      const aiProfiles = new Map<string, AIDriverProfile>();
-
-      const totalRacers = 1 + modeSpec.aiCount;
       const sampleCount = track.samples.length;
+      const rigs = new Map<string, ProceduralCarRig>();
+      const sameLaneTraffic: VehicleRuntime[] = [];
+      const oncomingTraffic: VehicleRuntime[] = [];
+      const allTraffic: VehicleRuntime[] = [];
+      const trafficProfiles = new Map<string, TrafficDriverProfile>();
 
-      const aiPool = CAR_SPECS.filter((c) => c.id !== playerCarSpec.id);
-      for (let i = 0; i < totalRacers; i++) {
-        const isPlayer = i === 0;
-        const gridSlot = totalRacers - 1 - i;
-        const backSteps = 2 + gridSlot * 2;
-        const spawnIdx = (sampleCount - backSteps) % sampleCount;
+      // Spawn Player Car on Right-Hand Road Lane
+      const playerSpawnIdx = 6;
+      const pStartSample = track.samples[playerSpawnIdx];
+      const playerSpawnPos = pStartSample.position
+        .clone()
+        .addScaledVector(pStartSample.right, track.roadWidth * 0.22);
+      const playerStartHeading = Math.atan2(-pStartSample.tangent.x, -pStartSample.tangent.z);
+
+      const playerRuntime = spawnVehicleRigidBody(
+        physicsCtx,
+        'player',
+        true,
+        playerCarSpec,
+        playerCarCfg,
+        playerSpawnPos,
+        playerStartHeading,
+        playerSpawnIdx,
+        {
+          currentRoadId: 'main',
+          currentRoadName: `${trackSpec.name} Main Loop`,
+        }
+      );
+
+      const playerRig = createProceduralCar(playerCarSpec, playerCarCfg, {
+        renderer,
+        isSoftwareGl,
+        withSpotLight: true,
+      });
+      playerRig.root.position.copy(playerSpawnPos);
+      playerRig.root.rotation.y = playerStartHeading;
+      scene.add(playerRig.root);
+      rigs.set('player', playerRig);
+
+      // Spawn Two-Way Civilian Traffic (Right-lane same-direction + Left-lane oncoming)
+      const densityScale = trafficDensity === 'light' ? 0.6 : trafficDensity === 'dense' ? 1.55 : 1.0;
+      const totalTrafficFactor = modeSpec.trafficScale * densityScale * (isSoftwareGl ? 0.72 : 1.0);
+      const sameCount = Math.max(2, Math.round(5 * totalTrafficFactor));
+      const oncomingCount = Math.max(3, Math.round(7 * totalTrafficFactor));
+
+      const trafficColors = [
+        '#e2e8f0',
+        '#334155',
+        '#2563eb',
+        '#dc2626',
+        '#d97706',
+        '#059669',
+        '#475569',
+        '#f8fafc',
+        '#0ea5e9',
+        '#64748b',
+      ];
+
+      // Same-lane right-side cruising traffic ahead of player
+      for (let t = 0; t < sameCount; t++) {
+        const spawnIdx = (24 + Math.floor((t / sameCount) * (sampleCount - 44))) % sampleCount;
         const s = track.samples[spawnIdx];
-        const laneSide = gridSlot % 2 === 0 ? -1 : 1;
-        const lateral = laneSide * (track.roadWidth * 0.2);
-
-        const spawnPos = s.position.clone().addScaledVector(s.right, lateral);
+        const spawnPos = s.position.clone().addScaledVector(s.right, track.roadWidth * 0.23);
         const heading = Math.atan2(-s.tangent.x, -s.tangent.z);
+        const tSpec = CAR_SPECS[(t * 3 + 1) % CAR_SPECS.length];
+        const tCfg: CarCustomization = {
+          paintColor: trafficColors[(t + 3) % trafficColors.length],
+          paintFinish: 'metallic',
+          rimStyle: tSpec.defaultRimStyle,
+          rimColor: '#cbd5e1',
+          caliperColor: '#64748b',
+          spoiler: tSpec.defaultSpoiler,
+          upgrades: { engine: 1, handling: 2, braking: 2, nitro: 1 },
+        };
 
-        const carSpec = isPlayer
-          ? playerCarSpec
-          : aiPool[(i * 3) % aiPool.length];
-
-        const cfg: CarCustomization = isPlayer
-          ? playerCarCfg
-          : {
-              paintColor: PAINT_COLORS[(i * 2 + 1) % PAINT_COLORS.length].hex,
-              paintFinish: 'metallic',
-              rimStyle: carSpec.defaultRimStyle,
-              rimColor: '#cbd5e1',
-              caliperColor: '#ef4444',
-              spoiler: carSpec.defaultSpoiler,
-              upgrades: { engine: 2, handling: 2, braking: 2, nitro: 2 },
-            };
-
-        const runtime = spawnVehicleRigidBody(
+        const tRuntime = spawnVehicleRigidBody(
           physicsCtx,
-          isPlayer ? 'player' : `ai_${i}`,
-          isPlayer,
-          carSpec,
-          cfg,
+          `traffic_same_${t}`,
+          false,
+          tSpec,
+          tCfg,
           spawnPos,
           heading,
-          spawnIdx
+          spawnIdx,
+          { isTraffic: true, trafficLane: 'same' }
         );
-        runtime.totalProgressS = -backSteps * (track.totalLength / sampleCount);
-        vehicles.push(runtime);
+        sameLaneTraffic.push(tRuntime);
+        allTraffic.push(tRuntime);
+        trafficProfiles.set(tRuntime.id, createTrafficDriverProfile(t, 'same'));
 
-        const rig = createProceduralCar(carSpec, cfg, {
+        const tRig = createProceduralCar(tSpec, tCfg, {
           renderer,
           isSoftwareGl,
-          withSpotLight: isPlayer && trackSpec.isNight,
+          withSpotLight: false,
         });
-        rig.root.position.copy(spawnPos);
-        rig.root.rotation.y = heading;
-        scene.add(rig.root);
-        rigs.set(runtime.id, rig);
+        tRig.root.position.copy(spawnPos);
+        tRig.root.rotation.y = heading;
+        scene.add(tRig.root);
+        rigs.set(tRuntime.id, tRig);
+      }
 
-        if (!isPlayer) {
-          aiProfiles.set(runtime.id, createAIDriverProfile(i - 1, difficulty));
+      // Left-lane opposite-direction oncoming traffic
+      for (let t = 0; t < oncomingCount; t++) {
+        const spawnIdx = (32 + Math.floor((t / oncomingCount) * (sampleCount - 48))) % sampleCount;
+        const s = track.samples[spawnIdx];
+        const spawnPos = s.position.clone().addScaledVector(s.right, -track.roadWidth * 0.26);
+        const heading = Math.atan2(s.tangent.x, s.tangent.z);
+        const tSpec = CAR_SPECS[(t * 2 + 2) % CAR_SPECS.length];
+        const tCfg: CarCustomization = {
+          paintColor: trafficColors[t % trafficColors.length],
+          paintFinish: 'metallic',
+          rimStyle: tSpec.defaultRimStyle,
+          rimColor: '#cbd5e1',
+          caliperColor: '#64748b',
+          spoiler: tSpec.defaultSpoiler,
+          upgrades: { engine: 1, handling: 2, braking: 2, nitro: 1 },
+        };
+
+        const tRuntime = spawnVehicleRigidBody(
+          physicsCtx,
+          `traffic_oncoming_${t}`,
+          false,
+          tSpec,
+          tCfg,
+          spawnPos,
+          heading,
+          spawnIdx,
+          { isTraffic: true, trafficLane: 'oncoming' }
+        );
+        oncomingTraffic.push(tRuntime);
+        allTraffic.push(tRuntime);
+        trafficProfiles.set(tRuntime.id, createTrafficDriverProfile(t, 'oncoming'));
+
+        const tRig = createProceduralCar(tSpec, tCfg, {
+          renderer,
+          isSoftwareGl,
+          withSpotLight: false,
+        });
+        tRig.root.position.copy(spawnPos);
+        tRig.root.rotation.y = heading;
+        scene.add(tRig.root);
+        rigs.set(tRuntime.id, tRig);
+      }
+
+      // Interconnected Branch & Roundabout Traffic
+      if (track.roundabouts.length > 0) {
+        const rb = track.roundabouts[0];
+        const rbCount = isSoftwareGl ? 1 : 2;
+        for (let rbi = 0; rbi < rbCount; rbi++) {
+          const spawnIdx = Math.floor((rbi / rbCount) * rb.samples.length) % rb.samples.length;
+          const s = rb.samples[spawnIdx];
+          const spawnPos = s.position.clone().addScaledVector(s.right, rb.roadWidth * 0.20);
+          const heading = Math.atan2(-s.tangent.x, -s.tangent.z);
+          const tSpec = CAR_SPECS[(rbi * 2 + 4) % CAR_SPECS.length];
+          const tCfg: CarCustomization = {
+            paintColor: trafficColors[(rbi + 5) % trafficColors.length],
+            paintFinish: 'metallic',
+            rimStyle: tSpec.defaultRimStyle,
+            rimColor: '#cbd5e1',
+            caliperColor: '#64748b',
+            spoiler: tSpec.defaultSpoiler,
+            upgrades: { engine: 1, handling: 2, braking: 2, nitro: 1 },
+          };
+          const tRuntime = spawnVehicleRigidBody(
+            physicsCtx,
+            `traffic_rb_${rbi}`,
+            false,
+            tSpec,
+            tCfg,
+            spawnPos,
+            heading,
+            spawnIdx,
+            {
+              isTraffic: true,
+              trafficLane: 'same',
+              currentRoadId: rb.id,
+              currentRoadName: rb.name,
+            }
+          );
+          sameLaneTraffic.push(tRuntime);
+          allTraffic.push(tRuntime);
+          trafficProfiles.set(tRuntime.id, createTrafficDriverProfile(rbi + 10, 'same'));
+
+          const tRig = createProceduralCar(tSpec, tCfg, {
+            renderer,
+            isSoftwareGl,
+            withSpotLight: false,
+          });
+          tRig.root.position.copy(spawnPos);
+          tRig.root.rotation.y = heading;
+          scene.add(tRig.root);
+          rigs.set(tRuntime.id, tRig);
         }
       }
 
-      const playerRuntime = vehicles[0];
-      const playerRig = rigs.get('player')!;
+      if (track.roads.length > 0) {
+        const branchCarCount = Math.min(track.roads.length, Math.max(2, Math.round(3 * totalTrafficFactor)));
+        for (let bi = 0; bi < branchCarCount; bi++) {
+          const road = track.roads[bi % track.roads.length];
+          const midIdx = Math.floor(road.samples.length * 0.5);
+          const s = road.samples[midIdx];
+          const laneSign = bi % 2 === 0 ? 1 : -1;
+          const laneType: 'same' | 'oncoming' = laneSign === 1 ? 'same' : 'oncoming';
+          const spawnPos = s.position.clone().addScaledVector(s.right, laneSign * road.roadWidth * 0.22);
+          const heading =
+            laneType === 'same'
+              ? Math.atan2(-s.tangent.x, -s.tangent.z)
+              : Math.atan2(s.tangent.x, s.tangent.z);
+          const tSpec = CAR_SPECS[(bi * 3 + 5) % CAR_SPECS.length];
+          const tCfg: CarCustomization = {
+            paintColor: trafficColors[(bi + 7) % trafficColors.length],
+            paintFinish: 'metallic',
+            rimStyle: tSpec.defaultRimStyle,
+            rimColor: '#cbd5e1',
+            caliperColor: '#64748b',
+            spoiler: tSpec.defaultSpoiler,
+            upgrades: { engine: 1, handling: 2, braking: 2, nitro: 1 },
+          };
+          const tRuntime = spawnVehicleRigidBody(
+            physicsCtx,
+            `traffic_branch_${bi}`,
+            false,
+            tSpec,
+            tCfg,
+            spawnPos,
+            heading,
+            midIdx,
+            {
+              isTraffic: true,
+              trafficLane: laneType,
+              currentRoadId: road.id,
+              currentRoadName: road.name,
+            }
+          );
+          if (laneType === 'same') sameLaneTraffic.push(tRuntime);
+          else oncomingTraffic.push(tRuntime);
+          allTraffic.push(tRuntime);
+          trafficProfiles.set(tRuntime.id, createTrafficDriverProfile(bi + 20, laneType));
+
+          const tRig = createProceduralCar(tSpec, tCfg, {
+            renderer,
+            isSoftwareGl,
+            withSpotLight: false,
+          });
+          tRig.root.position.copy(spawnPos);
+          tRig.root.rotation.y = heading;
+          scene.add(tRig.root);
+          rigs.set(tRuntime.id, tRig);
+        }
+      }
 
       // Initial camera placement behind player
       const p0 = playerRuntime.currPos;
@@ -268,29 +487,67 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
       soundEngine.startEngineLoop();
       soundEngine.startMusic();
 
-      // Race runtime tracking
-      let countdownRemaining = modeSpec.id === 'free_drive' ? 0 : 3.2;
-      let lastCountdownBeep = 4;
-      let goLightHoldTimer = modeSpec.id === 'free_drive' ? 0 : 1.6;
-      let raceElapsedMs = 0;
+      // Simulator session state
+      let driveElapsedMs = 0;
       let totalDistanceMeters = 0;
       let peakSpeedKmh = 0;
-      let driftScore = 0;
-      let currentDriftPoints = 0;
-      let driftMultiplier = 1;
-      let driftComboGrace = 0;
       let cameraShake = 0;
       let hudEmitAccum = 0;
       let physicsAccum = 0;
-      let raceCompleted = false;
+      let sessionEnded = false;
       let prevCamMode = useSettingsStore.getState().cameraMode;
       let camBlendTimer = 1.0;
 
-      if (countdownRemaining > 0) {
-        track.setStartLights('red');
-      } else {
-        track.setStartLights('off');
-      }
+      // Automotive systems state
+      let headlightsOn = trackSpec.isNight;
+      let turnSignal: TurnSignalState = 'off';
+      let lastBlinkState = false;
+      let hornActive = false;
+
+      // Parking, exploration landmarks & waypoint challenge tracking
+      const completedBays = new Set<string>();
+      const discoveredZones = new Set<string>();
+      let targetBayIdx = 0;
+      let parkingHoldSec = 0;
+      let waypointsCompleted = 0;
+      let activeWpIdx = 0;
+      let activeNotification: string | null = null;
+      let notificationTimer = 0;
+
+      const pushNotification = (msg: string, durationSec = 3.4) => {
+        activeNotification = msg;
+        notificationTimer = durationSec;
+      };
+
+      const syncMarkers = () => {
+        if (activeMode === 'parking_challenge') {
+          const targetBay = track.parkingBays[targetBayIdx];
+          track.setTargetBay(targetBay && !completedBays.has(targetBay.id) ? targetBay.id : null);
+          track.setActiveWaypoint(null);
+        } else if (activeMode === 'driving_challenges') {
+          track.setTargetBay(null);
+          track.setActiveWaypoint(activeWpIdx);
+        } else {
+          // Highlight nearest uncompleted parking bay in Free Roam & Traffic Cruise
+          let bestBayId: string | null = null;
+          let bestDist = Infinity;
+          for (const b of track.parkingBays) {
+            if (completedBays.has(b.id)) continue;
+            const d = Math.hypot(
+              playerRuntime.currPos.x - b.center.x,
+              playerRuntime.currPos.z - b.center.z
+            );
+            if (d < bestDist) {
+              bestDist = d;
+              bestBayId = b.id;
+            }
+          }
+          track.setTargetBay(bestBayId);
+          track.setActiveWaypoint(null);
+        }
+      };
+
+      syncMarkers();
 
       const handleResize = () => {
         if (!container) return;
@@ -302,23 +559,193 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
       };
       window.addEventListener('resize', handleResize);
 
-      const emitTelemetry = (cdVal: number) => {
-        const sorted = [...vehicles].sort((a, b) => b.totalProgressS - a.totalProgressS);
-        const posIdx = sorted.indexOf(playerRuntime) + 1;
+      const finishCurrentSession = (completedAll: boolean) => {
+        if (sessionEnded) return;
+        sessionEnded = true;
+        soundEngine.setHorn(false);
 
-        const cpCount = track.checkpointIndices.length;
-        const totalRaceDist = modeSpec.isDriftMode
-          ? modeSpec.durationSec! * 1000
-          : totalLaps * track.totalLength;
-        const progressPct = modeSpec.isDriftMode
-          ? Math.min(100, (raceElapsedMs / totalRaceDist) * 100)
-          : modeSpec.id === 'free_drive'
-          ? (playerRuntime.nearestTrackIdx / sampleCount) * 100
-          : Math.min(100, Math.max(0, (playerRuntime.totalProgressS / totalRaceDist) * 100));
+        const cleanDrivingPct = Math.max(40, Math.round(100 - playerRuntime.damagePct));
+        const distanceBonusCoins = Math.round((totalDistanceMeters / 1000) * 140);
+        const taskBonusCoins =
+          completedBays.size * 120 + discoveredZones.size * 80 + waypointsCompleted * 75;
+        const completionBonus = completedAll ? 350 : 60;
+        const coinsEarned = Math.round(
+          (distanceBonusCoins + taskBonusCoins + completionBonus) * modeSpec.rewardMultiplier
+        );
+        const xpEarned = Math.round(
+          (totalDistanceMeters * 0.055 +
+            completedBays.size * 65 +
+            discoveredZones.size * 45 +
+            waypointsCompleted * 40 +
+            (completedAll ? 140 : 40)) *
+            modeSpec.rewardMultiplier
+        );
 
-        const nearestSample = track.samples[playerRuntime.nearestTrackIdx];
+        const result: DriveResultPayload = {
+          mode: modeSpec.id,
+          trackId: trackSpec.id,
+          carId: playerCarSpec.id,
+          totalTimeMs: driveElapsedMs,
+          distanceKm: +(totalDistanceMeters / 1000).toFixed(2),
+          topSpeedKmh: Math.round(peakSpeedKmh),
+          parksCompleted: completedBays.size,
+          zonesDiscovered: discoveredZones.size,
+          waypointsCompleted,
+          cleanDrivingPct,
+          coinsEarned,
+          xpEarned,
+          completed: completedAll,
+        };
+
+        const rewardMeta = usePlayerStore.getState().recordDriveResult(result);
+        soundEngine.playFinishFanfare();
+        useGameStore.getState().finishDrive(result, rewardMeta);
+      };
+
+      const evaluateParkingStatus = () => {
+        if (track.parkingBays.length === 0) return { bay: null as BuiltParkingBay | null, status: null };
+
+        let candidate: BuiltParkingBay | null = null;
+        if (activeMode === 'parking_challenge') {
+          candidate = track.parkingBays[targetBayIdx] ?? null;
+        } else {
+          let bestDist = Infinity;
+          for (const bay of track.parkingBays) {
+            if (completedBays.has(bay.id)) continue;
+            const d = Math.hypot(
+              playerRuntime.currPos.x - bay.center.x,
+              playerRuntime.currPos.z - bay.center.z
+            );
+            if (d < bestDist) {
+              bestDist = d;
+              candidate = bay;
+            }
+          }
+        }
+
+        if (!candidate) return { bay: null, status: null };
+
+        const dx = playerRuntime.currPos.x - candidate.center.x;
+        const dz = playerRuntime.currPos.z - candidate.center.z;
+        const distanceM = Math.hypot(dx, dz);
+        const localLat = dx * candidate.right.x + dz * candidate.right.z;
+        const localLon = dx * candidate.tangent.x + dz * candidate.tangent.z;
+        const insideBay =
+          Math.abs(localLat) < candidate.bayWidth * 0.56 &&
+          Math.abs(localLon) < candidate.bayLength * 0.54;
+
+        const headingAlign = Math.abs(Math.cos(playerRuntime.heading - candidate.heading));
+        const alignmentPct = Math.round(headingAlign * 100);
+        const speedKmh = playerRuntime.speedMs * 3.6;
+        const speedOk = speedKmh < 4.2;
+
+        const showMeter =
+          activeMode === 'parking_challenge' || distanceM < 42;
+
+        return {
+          bay: candidate,
+          insideBay,
+          speedOk,
+          aligned: headingAlign > 0.88,
+          distanceM,
+          status: showMeter
+            ? {
+                bayName: candidate.name,
+                distanceM: Math.round(distanceM),
+                alignmentPct,
+                speedOk,
+                insideBay,
+                holdProgress: THREE.MathUtils.clamp(parkingHoldSec / 1.35, 0, 1),
+              }
+            : null,
+        };
+      };
+
+      const emitTelemetry = () => {
+        const activeRoadSamples = track.getRoadSamples(playerRuntime.currentRoadId);
+        const pSample =
+          activeRoadSamples[Math.min(activeRoadSamples.length - 1, playerRuntime.nearestTrackIdx)];
         _fwd.set(-Math.sin(playerRuntime.heading), 0, -Math.cos(playerRuntime.heading));
-        const wrongWay = playerRuntime.speedMs > 5 && _fwd.dot(nearestSample.tangent) < -0.45;
+
+        // Detect if player drifted onto oncoming left-hand lane (relaxed inside junctions & roundabouts)
+        const dxCenter = playerRuntime.currPos.x - pSample.position.x;
+        const dzCenter = playerRuntime.currPos.z - pSample.position.z;
+        const signedRightOffset = dxCenter * pSample.right.x + dzCenter * pSample.right.z;
+        const drivingOpposite = _fwd.dot(pSample.tangent) < -0.45;
+        const inJunction = track.junctions.some(
+          (j) =>
+            Math.hypot(playerRuntime.currPos.x - j.position.x, playerRuntime.currPos.z - j.position.z) <
+            j.radius + 2
+        );
+        const isRoundabout = playerRuntime.currentRoadId === 'roundabout';
+        const wrongLane =
+          !inJunction &&
+          playerRuntime.speedMs > 5 &&
+          (drivingOpposite || (!isRoundabout && signedRightOffset < -0.95));
+
+        const jAhead = track.getNearestJunctionAhead(
+          playerRuntime.currPos.x,
+          playerRuntime.currPos.z,
+          _fwd.x,
+          _fwd.z,
+          82
+        );
+        const upcomingJunction = jAhead ? `${jAhead.label} (${jAhead.distM}m)` : null;
+
+        const parkEval = evaluateParkingStatus();
+
+        let activeObjective = 'Explore roads, junctions, roundabouts, and parking bays';
+        let nextTargetDistM: number | null = parkEval.bay ? Math.round(parkEval.distanceM ?? 0) : null;
+
+        if (activeMode === 'parking_challenge') {
+          if (parkEval.bay) {
+            activeObjective = `Park in ${parkEval.bay.name} (${completedBays.size}/${track.parkingBays.length})`;
+          } else {
+            activeObjective = `All ${track.parkingBays.length} parking bays completed`;
+          }
+        } else if (activeMode === 'driving_challenges') {
+          const wp = track.waypoints[activeWpIdx];
+          if (wp) {
+            const wd = Math.round(
+              Math.hypot(playerRuntime.currPos.x - wp.position.x, playerRuntime.currPos.z - wp.position.z)
+            );
+            activeObjective = `Follow route to ${wp.name} (${waypointsCompleted}/${track.waypoints.length})`;
+            nextTargetDistM = wd;
+          }
+        } else if (activeMode === 'traffic_cruise') {
+          activeObjective = `Cruise safely in heavy traffic · ${discoveredZones.size}/${track.explorationZones.length} landmarks`;
+        } else {
+          activeObjective = `Free Roam · ${completedBays.size}/${track.parkingBays.length} bays · ${discoveredZones.size}/${track.explorationZones.length} landmarks`;
+        }
+
+        const minimapPOIs = [
+          ...track.parkingBays.map((b, idx) => ({
+            x: b.center.x,
+            z: b.center.z,
+            label: 'P',
+            type: 'parking' as const,
+            completed: completedBays.has(b.id),
+            active: activeMode === 'parking_challenge' && idx === targetBayIdx,
+          })),
+          ...track.explorationZones.map((z) => ({
+            x: z.position.x,
+            z: z.position.z,
+            label: 'L',
+            type: 'landmark' as const,
+            completed: discoveredZones.has(z.id),
+            active: !discoveredZones.has(z.id),
+          })),
+          ...(activeMode === 'driving_challenges'
+            ? track.waypoints.map((w, idx) => ({
+                x: w.position.x,
+                z: w.position.z,
+                label: `${idx + 1}`,
+                type: 'waypoint' as const,
+                completed: idx < waypointsCompleted,
+                active: idx === activeWpIdx,
+              }))
+            : []),
+        ];
 
         useGameStore.getState().setTelemetry({
           speedKmh: Math.round(playerRuntime.speedMs * 3.6),
@@ -328,293 +755,324 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
           nitro: Math.round(playerRuntime.nitro),
           isNitroActive: playerRuntime.isNitroActive,
           isDrifting: playerRuntime.isDrifting,
-          driftScore: Math.round(driftScore),
-          currentDriftPoints: Math.round(currentDriftPoints),
-          driftMultiplier,
-          lap: Math.min(totalLaps, playerRuntime.lap),
-          totalLaps,
-          checkpoint: playerRuntime.checkpointsPassedInLap,
-          totalCheckpoints: cpCount,
-          position: posIdx,
-          totalRacers,
-          elapsedMs: raceElapsedMs,
-          currentLapMs: Math.max(0, raceElapsedMs - playerRuntime.lapStartElapsedMs),
-          bestLapMs: playerRuntime.bestLapMs,
-          progressPct,
-          countdownValue: cdVal,
+          isBraking: playerRuntime.isBraking,
+          handbrakeActive: Boolean(heldKeys['Space'] || touchInputRef.current.handbrake),
+          headlightsOn,
+          turnSignal,
+          hornActive,
+          elapsedMs: driveElapsedMs,
+          distanceKm: +(totalDistanceMeters / 1000).toFixed(2),
+          topSpeedKmh: Math.round(peakSpeedKmh),
+          wrongLane,
+          currentRoadName: playerRuntime.currentRoadName,
+          upcomingJunction,
           damagePct: Math.round(playerRuntime.damagePct),
-          wrongWay,
-          minimapRacers: vehicles.map((v) => ({
-            x: v.currPos.x,
-            z: v.currPos.z,
-            heading: v.heading,
-            isPlayer: v.isPlayer,
-            color: v.isPlayer ? '#f59e0b' : '#38bdf8',
-          })),
-          trackOutline: track.outline,
+          activeObjective,
+          nextTargetDistM,
+          notification: activeNotification,
+          parkingStatus: parkEval.status,
+          parksCompleted: completedBays.size,
+          totalParkBays: track.parkingBays.length,
+          discoveredZonesCount: discoveredZones.size,
+          totalZonesCount: track.explorationZones.length,
+          waypointsCompleted,
+          totalWaypoints: track.waypoints.length,
+          minimapVehicles: [
+            {
+              x: playerRuntime.currPos.x,
+              z: playerRuntime.currPos.z,
+              heading: playerRuntime.heading,
+              isPlayer: true,
+              color: '#f59e0b',
+            },
+            ...allTraffic.map((tv) => ({
+              x: tv.currPos.x,
+              z: tv.currPos.z,
+              heading: tv.heading,
+              isPlayer: false,
+              isOncoming: tv.trafficLane === 'oncoming',
+              color: tv.trafficLane === 'oncoming' ? '#fb7185' : '#38bdf8',
+            })),
+          ],
+          minimapPOIs,
+          roadOutline: track.outline,
+          secondaryRoadOutlines: track.secondaryOutlines,
+          roundaboutOutlines: track.roundaboutOutlines,
           bounds: track.bounds,
         });
       };
 
-      emitTelemetry(Math.ceil(countdownRemaining));
-
-      const completeCurrentRace = () => {
-        if (raceCompleted) return;
-        raceCompleted = true;
-        driftScore += currentDriftPoints * driftMultiplier;
-        currentDriftPoints = 0;
-
-        const sorted = [...vehicles].sort((a, b) => b.totalProgressS - a.totalProgressS);
-        const position = modeSpec.isDriftMode || modeSpec.aiCount === 0 ? 1 : sorted.indexOf(playerRuntime) + 1;
-
-        const baseCoins = modeSpec.isDriftMode
-          ? Math.round(250 + driftScore * 0.28)
-          : Math.round((position === 1 ? 750 : position === 2 ? 520 : position === 3 ? 380 : 250) * modeSpec.rewardMultiplier);
-        const baseXp = Math.round((position === 1 ? 260 : 160) * modeSpec.rewardMultiplier + totalDistanceMeters * 0.04);
-
-        const prevBestLap = playerState.bestLapTimes[trackSpec.id];
-        const prevBestDrift = playerState.bestDriftScores[trackSpec.id] ?? 0;
-
-        const result: RaceResultPayload = {
-          mode: modeSpec.id,
-          trackId: trackSpec.id,
-          carId: playerCarSpec.id,
-          position,
-          totalRacers,
-          totalTimeMs: raceElapsedMs,
-          bestLapMs: playerRuntime.bestLapMs,
-          lapTimesMs: playerRuntime.lapTimesMs,
-          driftScore: Math.round(driftScore),
-          topSpeedKmh: Math.round(peakSpeedKmh),
-          distanceKm: +(totalDistanceMeters / 1000).toFixed(2),
-          coinsEarned: baseCoins,
-          xpEarned: baseXp,
-          isNewBestLap: Boolean(playerRuntime.bestLapMs && (!prevBestLap || playerRuntime.bestLapMs < prevBestLap)),
-          isNewBestDrift: Math.round(driftScore) > prevBestDrift && driftScore > 0,
-          completed: true,
-        };
-
-        const rewardMeta = usePlayerStore.getState().recordRaceResult(result);
-        soundEngine.playFinishFanfare();
-        useGameStore.getState().finishRace(result, rewardMeta);
-      };
+      emitTelemetry();
 
       loopHandle = startPacedLoop(renderer, isSoftwareGl, (dt, elapsed) => {
         const gs = useGameStore.getState();
-        const phase = gs.racePhase;
+        const phase = gs.drivePhase;
+        const tIn = touchInputRef.current;
+
+        // Handle HUD button finish request
+        if (tIn.finishSessionReq !== lastFinishReq) {
+          lastFinishReq = tIn.finishSessionReq;
+          finishCurrentSession(false);
+          return;
+        }
 
         if (phase === 'paused' || phase === 'finished') {
+          soundEngine.setHorn(false);
           soundEngine.updateEngine(0.1, 0, 0, false, true, 0, false);
           renderer.render(scene, camera);
           return;
         }
 
+        // Automotive toggles (from keyboard or HUD touch actions)
+        if (pendingKeyEvents.toggleHeadlights || tIn.toggleHeadlightsReq !== lastHeadlightReq) {
+          pendingKeyEvents.toggleHeadlights = false;
+          lastHeadlightReq = tIn.toggleHeadlightsReq;
+          headlightsOn = !headlightsOn;
+        }
+        if (pendingKeyEvents.toggleLeftSignal || tIn.toggleLeftSignalReq !== lastLeftSigReq) {
+          pendingKeyEvents.toggleLeftSignal = false;
+          lastLeftSigReq = tIn.toggleLeftSignalReq;
+          turnSignal = turnSignal === 'left' ? 'off' : 'left';
+        }
+        if (pendingKeyEvents.toggleRightSignal || tIn.toggleRightSignalReq !== lastRightSigReq) {
+          pendingKeyEvents.toggleRightSignal = false;
+          lastRightSigReq = tIn.toggleRightSignalReq;
+          turnSignal = turnSignal === 'right' ? 'off' : 'right';
+        }
+        if (pendingKeyEvents.toggleHazard || tIn.toggleHazardReq !== lastHazardReq) {
+          pendingKeyEvents.toggleHazard = false;
+          lastHazardReq = tIn.toggleHazardReq;
+          turnSignal = turnSignal === 'hazard' ? 'off' : 'hazard';
+        }
+
+        hornActive = Boolean(heldKeys['KeyH'] || tIn.horn);
+        soundEngine.setHorn(hornActive);
+
+        // Turn signal / hazard flasher cadence (~2.2 Hz) + relay tick
+        const blinkOn = turnSignal !== 'off' && Math.floor(elapsed * 2.2) % 2 === 0;
+        if (turnSignal !== 'off' && blinkOn !== lastBlinkState) {
+          lastBlinkState = blinkOn;
+          soundEngine.playBlinkerTick(blinkOn);
+        } else if (turnSignal === 'off') {
+          lastBlinkState = false;
+        }
+
         // Check manual Vehicle Reset request (KeyR or HUD button)
         if (gs.resetRequestCount !== lastHandledResetCount) {
           lastHandledResetCount = gs.resetRequestCount;
-          if (phase === 'active') {
-            resetVehicleToTrack(playerRuntime, track);
-          }
-        }
-
-        // Countdown phase & gantry lights
-        let cdVal = -1;
-        if (phase === 'countdown') {
-          countdownRemaining -= dt;
-          cdVal = Math.max(0, Math.ceil(countdownRemaining));
-          if (cdVal === 1) track.setStartLights('amber');
-          else if (cdVal === 0) track.setStartLights('green');
-          else track.setStartLights('red');
-
-          if (cdVal < lastCountdownBeep && cdVal >= 0) {
-            lastCountdownBeep = cdVal;
-            soundEngine.playCountdownBeep(cdVal === 0);
-          }
-          if (countdownRemaining <= 0) {
-            gs.setRacePhase('active');
-            track.setStartLights('green');
-            cdVal = -1;
-          }
-        } else if (goLightHoldTimer > 0) {
-          goLightHoldTimer -= dt;
-          if (goLightHoldTimer <= 0) {
-            track.setStartLights('off');
-          }
+          resetVehicleToTrack(playerRuntime, track);
+          parkingHoldSec = 0;
         }
 
         // Build Player Input
-        const tIn = touchInputRef.current;
         const throttle = heldKeys['KeyW'] || heldKeys['ArrowUp'] || tIn.throttle ? 1 : 0;
         const brake = heldKeys['KeyS'] || heldKeys['ArrowDown'] || tIn.brake ? 1 : 0;
         const steerLeft = heldKeys['KeyA'] || heldKeys['ArrowLeft'] || tIn.left ? 1 : 0;
         const steerRight = heldKeys['KeyD'] || heldKeys['ArrowRight'] || tIn.right ? 1 : 0;
-        const playerInput: VehicleInput =
-          phase === 'countdown'
-            ? { throttle: throttle * 0.25, brake: 0, steer: 0, handbrake: true, nitro: false }
-            : {
-                throttle,
-                brake,
-                steer: steerLeft - steerRight,
-                handbrake: Boolean(heldKeys['Space'] || tIn.handbrake),
-                nitro: Boolean(heldKeys['ShiftLeft'] || heldKeys['ShiftRight'] || tIn.nitro),
-              };
+        const playerInput: VehicleInput = {
+          throttle,
+          brake,
+          steer: steerLeft - steerRight,
+          handbrake: Boolean(heldKeys['Space'] || tIn.handbrake),
+          nitro: Boolean(heldKeys['ShiftLeft'] || heldKeys['ShiftRight'] || tIn.nitro),
+        };
 
-        // Fixed-Timestep Physics Accumulator (60 Hz deterministic simulation + smooth pose interpolation)
-        if (phase === 'active') {
-          raceElapsedMs += dt * 1000;
-          physicsAccum = Math.min(physicsAccum + dt, FIXED_DT * 4);
-
-          while (physicsAccum >= FIXED_DT) {
-            physicsAccum -= FIXED_DT;
-
-            for (const v of vehicles) {
-              capturePreviousPose(v);
-            }
-
-            const pPrevX = playerRuntime.currPos.x;
-            const pPrevZ = playerRuntime.currPos.z;
-
-            const { shiftedGear } = stepVehiclePhysics(playerRuntime, playerInput, track, FIXED_DT);
-            if (shiftedGear) soundEngine.playGearShift();
-
-            for (const v of vehicles) {
-              if (v.isPlayer) continue;
-              const profile = aiProfiles.get(v.id)!;
-              const aiIn = computeAIInput(v, profile, vehicles, playerRuntime, track, FIXED_DT);
-              stepVehiclePhysics(v, aiIn, track, FIXED_DT);
-            }
-
-            physicsCtx.world.timestep = FIXED_DT;
-            physicsCtx.world.step(physicsCtx.eventQueue);
-
-            for (const v of vehicles) {
-              syncCurrentPose(v);
-            }
-
-            // Drain collision events
-            physicsCtx.eventQueue.drainCollisionEvents((h1, h2, started) => {
-              if (!started) return;
-              const v1 = physicsCtx.vehiclesByCollider.get(h1);
-              const v2 = physicsCtx.vehiclesByCollider.get(h2);
-              const involvesPlayer = Boolean(v1?.isPlayer || v2?.isPlayer);
-              if (!involvesPlayer) return;
-
-              const impactSpeed = Math.max(v1?.speedMs ?? 0, v2?.speedMs ?? 0);
-              if (impactSpeed > 6) {
-                const intensity = THREE.MathUtils.clamp(impactSpeed / 55, 0.2, 1.0);
-                soundEngine.playCollision(intensity);
-                cameraShake = Math.max(cameraShake, intensity * 0.55);
-                playerRuntime.damagePct = Math.min(100, playerRuntime.damagePct + intensity * 6.5);
-
-                const pp = playerRuntime.currPos;
-                for (let s = 0; s < 10; s++) {
-                  particles.spawn(
-                    pp.x + (Math.random() - 0.5) * 1.4,
-                    pp.y + 0.55,
-                    pp.z + (Math.random() - 0.5) * 1.4,
-                    (Math.random() - 0.5) * 14,
-                    2 + Math.random() * 6,
-                    (Math.random() - 0.5) * 14,
-                    0.32 + Math.random() * 0.2,
-                    0.16,
-                    0.02,
-                    0xfbbf24
-                  );
-                }
-              }
-            });
-
-            totalDistanceMeters += Math.hypot(playerRuntime.currPos.x - pPrevX, playerRuntime.currPos.z - pPrevZ);
-            peakSpeedKmh = Math.max(peakSpeedKmh, playerRuntime.speedMs * 3.6);
-
-            // Checkpoint & Lap Progress
-            const cpIndices = track.checkpointIndices;
-            for (const v of vehicles) {
-              const targetCpSampleIdx = cpIndices[v.nextCheckpointIdx];
-              const distToCp = Math.abs(v.nearestTrackIdx - targetCpSampleIdx);
-              const wrappedDist = Math.min(distToCp, sampleCount - distToCp);
-
-              if (wrappedDist < 16) {
-                v.checkpointsPassedInLap += 1;
-                v.nextCheckpointIdx = (v.nextCheckpointIdx + 1) % cpIndices.length;
-
-                if (v.nextCheckpointIdx === 0 && v.checkpointsPassedInLap >= cpIndices.length - 1) {
-                  const lapTime = raceElapsedMs - v.lapStartElapsedMs;
-                  v.lapStartElapsedMs = raceElapsedMs;
-                  if (lapTime > 4000) {
-                    v.lapTimesMs.push(lapTime);
-                    if (!v.bestLapMs || lapTime < v.bestLapMs) {
-                      v.bestLapMs = lapTime;
-                    }
-                  }
-                  v.checkpointsPassedInLap = 0;
-                  v.lap += 1;
-
-                  if (v.isPlayer && !modeSpec.isDriftMode && modeSpec.id !== 'free_drive' && v.lap > totalLaps) {
-                    v.finished = true;
-                    completeCurrentRace();
-                  }
-                }
-              }
-
-              const sNorm = track.samples[v.nearestTrackIdx].s;
-              const adjustedS =
-                v.lap === 1 && v.checkpointsPassedInLap < 2 && v.nearestTrackIdx > sampleCount * 0.8
-                  ? sNorm - track.totalLength
-                  : (v.lap - 1) * track.totalLength + sNorm;
-              v.totalProgressS = adjustedS;
-            }
-          }
-
-          // Drift scoring & combo system
-          if (playerRuntime.isDrifting) {
-            driftComboGrace = 1.35;
-            const gain = playerRuntime.driftIntensity * (playerRuntime.speedMs * 2.2) * dt;
-            currentDriftPoints += gain;
-            driftMultiplier = Math.min(5, 1 + Math.floor(currentDriftPoints / 350));
-          } else if (driftComboGrace > 0) {
-            driftComboGrace -= dt;
-            if (driftComboGrace <= 0 && currentDriftPoints > 0) {
-              driftScore += currentDriftPoints * driftMultiplier;
-              currentDriftPoints = 0;
-              driftMultiplier = 1;
-            }
-          }
-
-          if (modeSpec.isDriftMode && modeSpec.durationSec && raceElapsedMs >= modeSpec.durationSec * 1000) {
-            completeCurrentRace();
+        // Notification decay
+        if (notificationTimer > 0) {
+          notificationTimer -= dt;
+          if (notificationTimer <= 0) {
+            activeNotification = null;
           }
         }
 
-        // Smooth interpolation alpha between previous & current physics tick
-        const alpha = phase === 'active' ? THREE.MathUtils.clamp(physicsAccum / FIXED_DT, 0, 1) : 1;
+        // Fixed-Timestep Physics Accumulator (60 Hz deterministic simulation)
+        driveElapsedMs += dt * 1000;
+        physicsAccum = Math.min(physicsAccum + dt, FIXED_DT * 5);
 
-        for (const v of vehicles) {
-          const rig = rigs.get(v.id)!;
-          _interpPos.lerpVectors(v.prevPos, v.currPos, alpha);
-          const interpHeading = lerpAngle(v.prevHeading, v.currHeading, alpha);
+        while (physicsAccum >= FIXED_DT) {
+          physicsAccum -= FIXED_DT;
 
-          rig.root.position.set(_interpPos.x, _interpPos.y + v.suspensionOffset, _interpPos.z);
-          rig.root.rotation.y = interpHeading;
-
-          rig.chassisGroup.rotation.x = v.pitchAngle;
-          rig.chassisGroup.rotation.z = v.rollAngle;
-
-          rig.wheelSteerPivots[0].rotation.y = v.steerVisual;
-          rig.wheelSteerPivots[1].rotation.y = v.steerVisual;
-          for (const spin of rig.wheelSpinPivots) {
-            spin.rotation.x = -v.wheelRotation;
+          capturePreviousPose(playerRuntime);
+          for (const tv of allTraffic) {
+            capturePreviousPose(tv);
           }
 
-          rig.tailLightMaterial.emissiveIntensity = v.isBraking ? 3.8 : 1.4;
+          const pPrevX = playerRuntime.currPos.x;
+          const pPrevZ = playerRuntime.currPos.z;
 
-          const flameVisible = v.isNitroActive;
-          rig.nitroFlames[0].visible = flameVisible;
-          rig.nitroFlames[1].visible = flameVisible;
+          const { shiftedGear } = stepVehiclePhysics(playerRuntime, playerInput, track, FIXED_DT);
+          if (shiftedGear) soundEngine.playGearShift();
+
+          for (const tv of allTraffic) {
+            const tProfile = trafficProfiles.get(tv.id)!;
+            const tInCtrl = computeTrafficVehicleInput(
+              tv,
+              tProfile,
+              allTraffic,
+              track,
+              playerRuntime.currPos,
+              hornActive,
+              FIXED_DT
+            );
+            stepVehiclePhysics(tv, tInCtrl, track, FIXED_DT);
+          }
+
+          physicsCtx.world.timestep = FIXED_DT;
+          physicsCtx.world.step(physicsCtx.eventQueue);
+
+          syncCurrentPose(playerRuntime);
+          for (const tv of allTraffic) {
+            syncCurrentPose(tv);
+          }
+
+          // Drain collision events
+          physicsCtx.eventQueue.drainCollisionEvents((h1, h2, started) => {
+            if (!started) return;
+            const v1 = physicsCtx.vehiclesByCollider.get(h1);
+            const v2 = physicsCtx.vehiclesByCollider.get(h2);
+            const involvesPlayer = Boolean(v1?.isPlayer || v2?.isPlayer);
+            if (!involvesPlayer) return;
+
+            const impactSpeed = Math.max(v1?.speedMs ?? 0, v2?.speedMs ?? 0);
+            if (impactSpeed > 5.5) {
+              const intensity = THREE.MathUtils.clamp(impactSpeed / 55, 0.2, 1.0);
+              soundEngine.playCollision(intensity);
+              cameraShake = Math.max(cameraShake, intensity * 0.45);
+              playerRuntime.damagePct = Math.min(100, playerRuntime.damagePct + intensity * 5.0);
+
+              const pp = playerRuntime.currPos;
+              for (let s = 0; s < 10; s++) {
+                particles.spawn(
+                  pp.x + (Math.random() - 0.5) * 1.4,
+                  pp.y + 0.55,
+                  pp.z + (Math.random() - 0.5) * 1.4,
+                  (Math.random() - 0.5) * 14,
+                  2 + Math.random() * 6,
+                  (Math.random() - 0.5) * 14,
+                  0.32 + Math.random() * 0.2,
+                  0.16,
+                  0.02,
+                  0xfbbf24
+                );
+              }
+            }
+          });
+
+          totalDistanceMeters += Math.hypot(
+            playerRuntime.currPos.x - pPrevX,
+            playerRuntime.currPos.z - pPrevZ
+          );
+          peakSpeedKmh = Math.max(peakSpeedKmh, playerRuntime.speedMs * 3.6);
+        }
+
+        // Parking Bay Completion Detection
+        const parkCheck = evaluateParkingStatus();
+        if (
+          parkCheck.bay &&
+          parkCheck.insideBay &&
+          parkCheck.speedOk &&
+          parkCheck.aligned &&
+          !completedBays.has(parkCheck.bay.id)
+        ) {
+          parkingHoldSec += dt;
+          if (parkingHoldSec >= 1.35) {
+            parkingHoldSec = 0;
+            completedBays.add(parkCheck.bay.id);
+            soundEngine.playFinishFanfare();
+            usePlayerStore.getState().awardLiveBonus(250, 90);
+
+            if (activeMode === 'parking_challenge') {
+              if (completedBays.size >= track.parkingBays.length) {
+                finishCurrentSession(true);
+                return;
+              }
+              targetBayIdx = Math.min(track.parkingBays.length - 1, targetBayIdx + 1);
+            }
+            syncMarkers();
+          }
+        } else {
+          parkingHoldSec = Math.max(0, parkingHoldSec - dt * 1.6);
+        }
+
+        // Exploration Landmark Discovery
+        for (const zone of track.explorationZones) {
+          if (discoveredZones.has(zone.id)) continue;
+          const dz = Math.hypot(
+            playerRuntime.currPos.x - zone.position.x,
+            playerRuntime.currPos.z - zone.position.z
+          );
+          if (dz < zone.radius) {
+            discoveredZones.add(zone.id);
+            soundEngine.playUiClick(880);
+            usePlayerStore.getState().awardLiveBonus(150, 60);
+            pushNotification(`Discovered ${zone.name}! +150 CR`);
+          }
+        }
+
+        // Waypoint Route Check (driving_challenges mode)
+        if (activeMode === 'driving_challenges' && track.waypoints[activeWpIdx]) {
+          const wp = track.waypoints[activeWpIdx];
+          const wd = Math.hypot(
+            playerRuntime.currPos.x - wp.position.x,
+            playerRuntime.currPos.z - wp.position.z
+          );
+          if (wd < 16) {
+            waypointsCompleted += 1;
+            soundEngine.playUiClick(920);
+            usePlayerStore.getState().awardLiveBonus(120, 45);
+            pushNotification(`${wp.name} reached! +120 CR`);
+
+            if (waypointsCompleted >= track.waypoints.length) {
+              finishCurrentSession(true);
+              return;
+            }
+            activeWpIdx = (activeWpIdx + 1) % track.waypoints.length;
+            syncMarkers();
+          }
+        }
+
+        if (activeMode === 'free_roam' || activeMode === 'traffic_cruise') {
+          syncMarkers();
+        }
+
+        // Smooth interpolation alpha between previous & current physics tick
+        const alpha = THREE.MathUtils.clamp(physicsAccum / FIXED_DT, 0, 1);
+
+        // Update Player Visual Rig + Automotive Lighting
+        {
+          _interpPos.lerpVectors(playerRuntime.prevPos, playerRuntime.currPos, alpha);
+          const interpHeading = lerpAngle(playerRuntime.prevHeading, playerRuntime.currHeading, alpha);
+
+          playerRig.root.position.set(_interpPos.x, _interpPos.y + playerRuntime.suspensionOffset, _interpPos.z);
+          playerRig.root.rotation.y = interpHeading;
+          playerRig.chassisGroup.rotation.x = playerRuntime.pitchAngle;
+          playerRig.chassisGroup.rotation.z = playerRuntime.rollAngle;
+
+          playerRig.wheelSteerPivots[0].rotation.y = playerRuntime.steerVisual;
+          playerRig.wheelSteerPivots[1].rotation.y = playerRuntime.steerVisual;
+          for (const spin of playerRig.wheelSpinPivots) {
+            spin.rotation.x = -playerRuntime.wheelRotation;
+          }
+
+          playerRig.tailLightMaterial.emissiveIntensity = playerRuntime.isBraking ? 3.8 : headlightsOn ? 1.5 : 0.75;
+          playerRig.headlightMaterial.emissiveIntensity = headlightsOn ? 3.2 : 0.35;
+          playerRig.drlMaterial.emissiveIntensity = headlightsOn ? 2.4 : 0.9;
+          if (playerRig.headlightSpot) {
+            playerRig.headlightSpot.visible = headlightsOn;
+          }
+
+          const leftOn = (turnSignal === 'left' || turnSignal === 'hazard') && blinkOn;
+          const rightOn = (turnSignal === 'right' || turnSignal === 'hazard') && blinkOn;
+          playerRig.leftIndicatorMaterial.emissiveIntensity = leftOn ? 3.8 : 0.12;
+          playerRig.rightIndicatorMaterial.emissiveIntensity = rightOn ? 3.8 : 0.12;
+
+          const flameVisible = playerRuntime.isNitroActive;
+          playerRig.nitroFlames[0].visible = flameVisible;
+          playerRig.nitroFlames[1].visible = flameVisible;
           if (flameVisible) {
             const flicker = 0.85 + Math.sin(elapsed * 45) * 0.25;
-            rig.nitroFlames[0].scale.set(1, 1, flicker);
-            rig.nitroFlames[1].scale.set(1, 1, flicker);
+            playerRig.nitroFlames[0].scale.set(1, 1, flicker);
+            playerRig.nitroFlames[1].scale.set(1, 1, flicker);
           }
 
           _fwd.set(-Math.sin(interpHeading), 0, -Math.cos(interpHeading));
@@ -622,8 +1080,7 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
           const rearX = _interpPos.x - _fwd.x * 1.45;
           const rearZ = _interpPos.z - _fwd.z * 1.45;
 
-          // Tire smoke during drifting
-          if (v.isDrifting && Math.random() < (v.isPlayer ? 0.65 : 0.25)) {
+          if (playerRuntime.isDrifting && Math.random() < 0.65) {
             for (const side of [-0.85, 0.85]) {
               particles.spawn(
                 rearX + _right.x * side,
@@ -640,8 +1097,7 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
             }
           }
 
-          // Subtle curb / shoulder dust
-          if (v.isOnCurb && v.speedMs > 9 && Math.random() < (v.isPlayer ? 0.4 : 0.15)) {
+          if (playerRuntime.isOnCurb && playerRuntime.speedMs > 9 && Math.random() < 0.4) {
             const dustColor = trackSpec.id === 'desert_highway' ? 0xd97706 : 0x94a3b8;
             particles.spawn(
               rearX + (Math.random() - 0.5) * 1.2,
@@ -657,8 +1113,7 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
             );
           }
 
-          // Nitro exhaust embers
-          if (v.isNitroActive && Math.random() < 0.45) {
+          if (playerRuntime.isNitroActive && Math.random() < 0.45) {
             particles.spawn(
               rearX - _fwd.x * 0.45 + (Math.random() - 0.5) * 0.4,
               _interpPos.y + 0.26,
@@ -672,6 +1127,26 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
               0x38bdf8
             );
           }
+        }
+
+        // Update Two-Way Civilian Traffic Visual Rigs
+        for (const tv of allTraffic) {
+          const rig = rigs.get(tv.id)!;
+          _interpPos.lerpVectors(tv.prevPos, tv.currPos, alpha);
+          const interpHeading = lerpAngle(tv.prevHeading, tv.currHeading, alpha);
+          rig.root.position.set(_interpPos.x, _interpPos.y + tv.suspensionOffset, _interpPos.z);
+          rig.root.rotation.y = interpHeading;
+          rig.chassisGroup.rotation.x = tv.pitchAngle;
+          rig.chassisGroup.rotation.z = tv.rollAngle;
+          rig.wheelSteerPivots[0].rotation.y = tv.steerVisual;
+          rig.wheelSteerPivots[1].rotation.y = tv.steerVisual;
+          for (const spin of rig.wheelSpinPivots) {
+            spin.rotation.x = -tv.wheelRotation;
+          }
+          rig.tailLightMaterial.emissiveIntensity = tv.isBraking ? 3.5 : 1.2;
+          rig.headlightMaterial.emissiveIntensity = trackSpec.isNight ? 2.6 : 0.7;
+          rig.nitroFlames[0].visible = false;
+          rig.nitroFlames[1].visible = false;
         }
 
         particles.update(dt);
@@ -695,7 +1170,7 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
         sunLight.target.position.set(playerPos.x, playerPos.y, playerPos.z);
         skyDome.position.set(playerPos.x, 0, playerPos.z);
 
-        // Camera Modes + Dynamic Speed FOV + Acceleration Lag + Terrain/Wall Anti-Clipping
+        // Camera Modes (chase, far, hood, cockpit, top) + Anti-Clipping
         const camMode = useSettingsStore.getState().cameraMode;
         if (camMode !== prevCamMode) {
           prevCamMode = camMode;
@@ -705,16 +1180,18 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
 
         const targetFov =
           camMode === 'hood' || camMode === 'cockpit'
-            ? 68 + speedRatio * 12 + (playerRuntime.isNitroActive ? 6 : 0)
-            : 60 + speedRatio * 15 + (playerRuntime.isNitroActive ? 7.5 : 0);
+            ? 68 + speedRatio * 10 + (playerRuntime.isNitroActive ? 5 : 0)
+            : camMode === 'top'
+              ? 52
+              : 60 + speedRatio * 14 + (playerRuntime.isNitroActive ? 6.5 : 0);
 
         if (Math.abs(camera.fov - targetFov) > 0.08) {
           camera.fov = THREE.MathUtils.damp(camera.fov, targetFov, 7, dt);
           camera.updateProjectionMatrix();
         }
 
-        const driftCameraLag = -playerRuntime.lateralSpeedMs * 0.038;
-        const camHeading = playerHeading + driftCameraLag;
+        const driftCameraLag = -playerRuntime.lateralSpeedMs * 0.036;
+        const camHeading = playerHeading + (camMode === 'top' ? 0 : driftCameraLag);
         _fwd.set(-Math.sin(camHeading), 0, -Math.cos(camHeading));
         _right.set(Math.cos(camHeading), 0, -Math.sin(camHeading));
 
@@ -740,6 +1217,21 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
           );
           camera.position.copy(_camDesired);
           camera.lookAt(_camTarget);
+        } else if (camMode === 'top') {
+          _camDesired.set(
+            playerPos.x - _fwd.x * 8.0,
+            playerPos.y + 19.5,
+            playerPos.z - _fwd.z * 8.0
+          );
+          _camTarget.set(
+            playerPos.x + _fwd.x * 3.5,
+            playerPos.y + 0.5,
+            playerPos.z + _fwd.z * 3.5
+          );
+          const kTop = 1 - Math.exp(-10 * dt);
+          camera.position.lerp(_camDesired, kTop);
+          _camSmoothedLook.lerp(_camTarget, kTop);
+          camera.lookAt(_camSmoothedLook);
         } else {
           const accelPull = playerRuntime.isNitroActive ? 0.65 : playerInput.throttle * 0.25 - playerInput.brake * 0.35;
           const baseDist = camMode === 'far' ? 10.6 : 7.5;
@@ -752,21 +1244,32 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
             playerPos.z - _fwd.z * dist
           );
 
-          // Anti-clipping check: keep chase camera above track elevation & inside guardrail envelope
-          const camSample = track.sampleHeightAt(_camDesired.x, _camDesired.z, playerRuntime.nearestTrackIdx);
+          // Anti-clipping check across main loop, branch roads, parking bays, and roundabouts
+          const camSample = track.sampleHeightAt(
+            _camDesired.x,
+            _camDesired.z,
+            playerRuntime.nearestTrackIdx,
+            playerRuntime.currentRoadId
+          );
           if (_camDesired.y < camSample.y + 1.25) {
             _camDesired.y = camSample.y + 1.25;
           }
-          const camMaxOffset = track.roadWidth * 0.5 + 1.5;
+          const camRoadSamples = track.getRoadSamples(camSample.roadId);
+          let camMaxOffset = camSample.roadWidth * 0.5 + 1.5;
+          if (camSample.nearJunctionRadius > 0) {
+            camMaxOffset = Math.max(camMaxOffset, camSample.nearJunctionRadius + 2.5);
+          } else if (camSample.roadId === 'main' && track.bayMouthSegments.has(camSample.nearestIdx)) {
+            camMaxOffset = camSample.roadWidth * 0.5 + 8.0;
+          }
           if (camSample.distToCenter > camMaxOffset) {
-            const ns = track.samples[camSample.nearestIdx];
-            const dx = _camDesired.x - ns.position.x;
-            const dz = _camDesired.z - ns.position.z;
+            const center = camRoadSamples[Math.min(camRoadSamples.length - 1, camSample.nearestIdx)].position;
+            const dx = _camDesired.x - center.x;
+            const dz = _camDesired.z - center.z;
             const d = Math.hypot(dx, dz);
             if (d > camMaxOffset) {
               const r = camMaxOffset / d;
-              _camDesired.x = ns.position.x + dx * r;
-              _camDesired.z = ns.position.z + dz * r;
+              _camDesired.x = center.x + dx * r;
+              _camDesired.z = center.z + dz * r;
             }
           }
 
@@ -797,7 +1300,7 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
         hudEmitAccum += dt;
         if (hudEmitAccum >= 0.05) {
           hudEmitAccum = 0;
-          emitTelemetry(cdVal);
+          emitTelemetry();
         }
       });
 
@@ -829,13 +1332,13 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
       soundEngine.stopMusic();
       cleanupScene?.();
     };
-  }, [raceTrackId, raceCarId, activeMode, difficulty, raceSessionId, qualitySetting, touchInputRef]);
+  }, [activeTrackId, activeCarId, activeMode, trafficDensity, driveSessionId, qualitySetting, touchInputRef]);
 
   return (
     <div
       ref={mountRef}
       className="fixed inset-0 w-full h-full bg-[#080a0f]"
-      aria-label="3D Racing Viewport"
+      aria-label="3D Car Simulator Viewport"
     />
   );
 }

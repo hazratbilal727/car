@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { CameraMode, QualityLevel } from '../types/game';
 
-const SETTINGS_KEY = 'apex_velocity_settings_v1';
+const SETTINGS_KEY = 'car_simulator_settings_v1';
 
 export interface SettingsState {
   quality: QualityLevel;
@@ -54,7 +54,7 @@ export interface SettingsStore extends SettingsState {
   toggleMute: () => void;
 }
 
-const CAMERA_ORDER: CameraMode[] = ['chase', 'far', 'hood', 'cockpit'];
+const CAMERA_ORDER: CameraMode[] = ['chase', 'far', 'hood', 'cockpit', 'top'];
 
 export const useSettingsStore = create<SettingsStore>((set, get) => ({
   ...loadSettings(),
@@ -77,7 +77,8 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
 
   cycleCameraMode: () => {
     const current = get().cameraMode;
-    const next = CAMERA_ORDER[(CAMERA_ORDER.indexOf(current) + 1) % CAMERA_ORDER.length];
+    const idx = CAMERA_ORDER.indexOf(current);
+    const next = CAMERA_ORDER[(idx + 1) % CAMERA_ORDER.length];
     get().updateSettings({ cameraMode: next });
     return next;
   },

@@ -190,10 +190,11 @@ export function createAsphaltTextures(
   ctx.fillRect(16, 0, 9, size);
   ctx.fillRect(487, 0, 9, size);
 
-  // Center dashed line
-  ctx.fillStyle = isNight ? 'rgba(56, 189, 248, 0.88)' : 'rgba(245, 158, 11, 0.92)';
+  // Center two-way highway divider (amber double-line: separates right racing lane from left oncoming lane)
+  ctx.fillStyle = isNight ? 'rgba(56, 189, 248, 0.9)' : 'rgba(245, 158, 11, 0.94)';
+  ctx.fillRect(247, 0, 5, size);
   for (let y = 16; y < size; y += 128) {
-    ctx.fillRect(252, y, 8, 66);
+    ctx.fillRect(260, y, 5, 66);
   }
 
   const map = new THREE.CanvasTexture(diffCanvas);
@@ -307,18 +308,180 @@ export function getSharedTireTreadTexture(renderer: THREE.WebGLRenderer): THREE.
   return tex;
 }
 
-export function createCheckeredTexture(renderer: THREE.WebGLRenderer): THREE.CanvasTexture {
+let cachedGrilleTex: THREE.CanvasTexture | null = null;
+export function getSharedGrilleMeshTexture(renderer: THREE.WebGLRenderer): THREE.CanvasTexture {
+  if (cachedGrilleTex) return cachedGrilleTex;
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
+  canvas.width = 128;
   canvas.height = 128;
   const ctx = canvas.getContext('2d')!;
-  const size = 32;
-  for (let y = 0; y < 128; y += size) {
-    for (let x = 0; x < 256; x += size) {
-      ctx.fillStyle = ((x / size + y / size) % 2 === 0) ? '#f8fafc' : '#0f172a';
-      ctx.fillRect(x, y, size, size);
+  ctx.fillStyle = '#090b10';
+  ctx.fillRect(0, 0, 128, 128);
+
+  ctx.strokeStyle = '#272d3a';
+  ctx.lineWidth = 2;
+  const step = 16;
+  for (let y = 0; y <= 128; y += step) {
+    for (let x = 0; x <= 128; x += step) {
+      const ox = (Math.floor(y / step) % 2) * (step * 0.5);
+      ctx.beginPath();
+      ctx.moveTo(x + ox, y + 2);
+      ctx.lineTo(x + ox + step * 0.42, y + step * 0.5);
+      ctx.lineTo(x + ox, y + step - 2);
+      ctx.lineTo(x + ox - step * 0.42, y + step * 0.5);
+      ctx.closePath();
+      ctx.stroke();
     }
   }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(4, 2);
+  tex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+  tex.userData.sharedTex = true;
+  cachedGrilleTex = tex;
+  return tex;
+}
+
+let cachedRotorTex: THREE.CanvasTexture | null = null;
+export function getSharedBrakeRotorTexture(renderer: THREE.WebGLRenderer): THREE.CanvasTexture {
+  if (cachedRotorTex) return cachedRotorTex;
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#9ca3af';
+  ctx.fillRect(0, 0, 128, 128);
+
+  // Subtle metallic brushed rings + cross-drilled ventilation pattern
+  ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+  ctx.lineWidth = 1.5;
+  for (let r = 24; r < 60; r += 6) {
+    ctx.beginPath();
+    ctx.arc(64, 64, r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#1f2937';
+  for (let a = 0; a < 12; a++) {
+    const ang = (a / 12) * Math.PI * 2;
+    for (let r = 32; r <= 52; r += 9) {
+      const x = 64 + Math.cos(ang + r * 0.015) * r;
+      const y = 64 + Math.sin(ang + r * 0.015) * r;
+      ctx.beginPath();
+      ctx.arc(x, y, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+  tex.userData.sharedTex = true;
+  cachedRotorTex = tex;
+  return tex;
+}
+
+export function createHighwayPortalTexture(
+  renderer: THREE.WebGLRenderer,
+  worldName: string,
+  regionName: string,
+  accentHex: string
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = 192;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#0f3d2e';
+  ctx.fillRect(0, 0, 1024, 192);
+
+  ctx.strokeStyle = '#f8fafc';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(10, 10, 1004, 172);
+
+  ctx.fillStyle = accentHex;
+  ctx.fillRect(10, 10, 20, 172);
+  ctx.fillRect(994, 10, 20, 172);
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 46px Chakra Petch, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(`CAR SIMULATOR · ${worldName.toUpperCase()}`, 512, 86);
+
+  ctx.fillStyle = '#cbd5e1';
+  ctx.font = '600 28px Plus Jakarta Sans, sans-serif';
+  ctx.fillText(`${regionName.toUpperCase()}  |  KEEP RIGHT  ·  TWO-WAY TRAFFIC`, 512, 140);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  return tex;
+}
+
+export function createParkingSignTexture(
+  renderer: THREE.WebGLRenderer,
+  bayLabel = 'PARKING'
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#1d4ed8';
+  ctx.fillRect(0, 0, 256, 256);
+  ctx.strokeStyle = '#f8fafc';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(10, 10, 236, 236);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 116px Chakra Petch, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('P', 128, 92);
+
+  ctx.fillStyle = '#fde047';
+  ctx.font = 'bold 34px Chakra Petch, sans-serif';
+  ctx.fillText('PARKING', 128, 178);
+
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = '600 18px Plus Jakarta Sans, sans-serif';
+  ctx.fillText(bayLabel.toUpperCase().slice(0, 18), 128, 218);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  return tex;
+}
+
+export function createRoadParkingStencilTexture(renderer: THREE.WebGLRenderer): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, 256, 512);
+
+  // Clean blue/white asphalt corner marking: P + PARKING
+  ctx.fillStyle = 'rgba(29, 78, 216, 0.88)';
+  ctx.fillRect(18, 18, 220, 476);
+  ctx.strokeStyle = 'rgba(248, 250, 252, 0.94)';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(24, 24, 208, 464);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 150px Chakra Petch, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('P', 128, 155);
+
+  ctx.fillStyle = '#fde047';
+  ctx.font = 'bold 38px Chakra Petch, sans-serif';
+  ctx.fillText('PARKING', 128, 305);
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 46px sans-serif';
+  ctx.fillText('↗', 128, 405);
+
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
@@ -440,6 +603,183 @@ export function createRiverWaterTexture(renderer: THREE.WebGLRenderer, tintHex =
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  return tex;
+}
+
+export type TrafficSignKind = 'stop' | 'yield' | 'roundabout' | 'speed_60' | 'direction';
+
+export function createTrafficSignTexture(
+  renderer: THREE.WebGLRenderer,
+  kind: TrafficSignKind,
+  routeLabel = 'PLAZA AVE',
+  arrowChar = '↗'
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = kind === 'direction' ? 512 : 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  if (kind === 'stop') {
+    ctx.fillStyle = '#dc2626';
+    ctx.strokeStyle = '#f8fafc';
+    ctx.lineWidth = 14;
+    ctx.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
+      const px = 128 + Math.cos(a) * 108;
+      const py = 128 + Math.sin(a) * 108;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 58px Chakra Petch, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('STOP', 128, 132);
+  } else if (kind === 'yield') {
+    ctx.fillStyle = '#f8fafc';
+    ctx.strokeStyle = '#dc2626';
+    ctx.lineWidth = 18;
+    ctx.beginPath();
+    ctx.moveTo(24, 34);
+    ctx.lineTo(232, 34);
+    ctx.lineTo(128, 224);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#0f172a';
+    ctx.font = 'bold 34px Chakra Petch, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('YIELD', 128, 92);
+  } else if (kind === 'roundabout') {
+    ctx.fillStyle = '#1d4ed8';
+    ctx.beginPath();
+    ctx.arc(128, 128, 114, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#f8fafc';
+    ctx.lineWidth = 10;
+    ctx.stroke();
+
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 14;
+    for (let i = 0; i < 3; i++) {
+      const a0 = (i * 2 * Math.PI) / 3 + 0.15;
+      const a1 = a0 + 1.45;
+      ctx.beginPath();
+      ctx.arc(128, 128, 60, a0, a1);
+      ctx.stroke();
+      const tipX = 128 + Math.cos(a1) * 60;
+      const tipY = 128 + Math.sin(a1) * 60;
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(tipX, tipY, 10, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (kind === 'speed_60') {
+    ctx.fillStyle = '#f8fafc';
+    ctx.beginPath();
+    ctx.arc(128, 128, 114, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#dc2626';
+    ctx.lineWidth = 18;
+    ctx.stroke();
+
+    ctx.fillStyle = '#0f172a';
+    ctx.font = 'bold 94px Chakra Petch, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('60', 128, 134);
+  } else {
+    // Highway green directional board
+    ctx.fillStyle = '#065f46';
+    ctx.fillRect(8, 16, 496, 224);
+    ctx.strokeStyle = '#f8fafc';
+    ctx.lineWidth = 10;
+    ctx.strokeRect(18, 26, 476, 204);
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = 'bold 44px Chakra Petch, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(routeLabel.toUpperCase().slice(0, 15), 42, 92);
+
+    ctx.fillStyle = '#fde047';
+    ctx.font = 'bold 48px Chakra Petch, sans-serif';
+    ctx.fillText(`${arrowChar} JUNCTION`, 42, 166);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  return tex;
+}
+
+export function createCrosswalkTexture(renderer: THREE.WebGLRenderer): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, 512, 128);
+
+  // Zebra pedestrian stripes + stop line bar
+  ctx.fillStyle = 'rgba(248, 250, 252, 0.92)';
+  for (let x = 22; x < 480; x += 52) {
+    ctx.fillRect(x, 28, 28, 72);
+  }
+  ctx.fillRect(10, 114, 492, 10);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  return tex;
+}
+
+export function createLaneArrowTexture(
+  renderer: THREE.WebGLRenderer,
+  kind: 'straight_left' | 'straight_right' | 'straight'
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, 128, 256);
+
+  ctx.fillStyle = 'rgba(248, 250, 252, 0.86)';
+  ctx.fillRect(58, 72, 12, 156);
+  ctx.beginPath();
+  ctx.moveTo(64, 24);
+  ctx.lineTo(90, 74);
+  ctx.lineTo(38, 74);
+  ctx.closePath();
+  ctx.fill();
+
+  if (kind === 'straight_left') {
+    ctx.fillRect(24, 122, 42, 12);
+    ctx.beginPath();
+    ctx.moveTo(10, 128);
+    ctx.lineTo(34, 106);
+    ctx.lineTo(34, 150);
+    ctx.closePath();
+    ctx.fill();
+  } else if (kind === 'straight_right') {
+    ctx.fillRect(62, 122, 42, 12);
+    ctx.beginPath();
+    ctx.moveTo(118, 128);
+    ctx.lineTo(94, 106);
+    ctx.lineTo(94, 150);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   return tex;
 }

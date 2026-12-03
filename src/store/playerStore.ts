@@ -1,16 +1,16 @@
 import { create } from 'zustand';
 import { CAR_SPECS } from '../data/cars';
-import { ACHIEVEMENTS, DAILY_REWARDS, DEFAULT_LEADERBOARDS, MISSIONS, xpForLevel } from '../data/progression';
+import { ACHIEVEMENTS, DAILY_REWARDS, MISSIONS, xpForLevel } from '../data/progression';
 import { TRACK_SPECS } from '../data/tracks';
 import {
   CarCustomization,
   CarUpgrades,
-  LeaderboardEntry,
-  RaceResultPayload,
+  DriveResultPayload,
   TrackThemeId,
 } from '../types/game';
 
-const STORAGE_KEY = 'apex_velocity_save_v1';
+const STORAGE_KEY = 'car_simulator_save_v1';
+const LEGACY_STORAGE_KEY = 'apex_velocity_save_v1';
 
 export interface PlayerProfileState {
   driverName: string;
@@ -23,9 +23,6 @@ export interface PlayerProfileState {
   unlockedCars: string[];
   unlockedTracks: TrackThemeId[];
   carConfigs: Record<string, CarCustomization>;
-  bestLapTimes: Partial<Record<TrackThemeId, number>>;
-  bestDriftScores: Partial<Record<TrackThemeId, number>>;
-  leaderboards: Record<TrackThemeId, LeaderboardEntry[]>;
   dailyReward: {
     lastClaimDate: string | null;
     streak: number;
@@ -34,11 +31,11 @@ export interface PlayerProfileState {
   claimedMissions: string[];
   unlockedAchievements: string[];
   stats: {
-    totalRaces: number;
-    wins: number;
+    totalDrives: number;
+    parksCompleted: number;
+    landmarksDiscovered: number;
+    waypointsCleared: number;
     totalDistanceKm: number;
-    totalDriftPoints: number;
-    bestSingleDrift: number;
     topSpeedKmh: number;
   };
 }
@@ -65,7 +62,7 @@ function buildDefaultCarConfigs(): Record<string, CarCustomization> {
 }
 
 const INITIAL_PROFILE: PlayerProfileState = {
-  driverName: 'Apex Driver',
+  driverName: 'Driver',
   avatarColor: '#f59e0b',
   coins: 2500,
   xp: 0,
@@ -75,28 +72,25 @@ const INITIAL_PROFILE: PlayerProfileState = {
   unlockedCars: ['apex_gt'],
   unlockedTracks: ['modern_city', 'coastal_highway', 'river_canyon'],
   carConfigs: buildDefaultCarConfigs(),
-  bestLapTimes: {},
-  bestDriftScores: {},
-  leaderboards: DEFAULT_LEADERBOARDS,
   dailyReward: {
     lastClaimDate: null,
     streak: 0,
   },
   missionProgress: {
-    m_first_heat: 0,
-    m_podium_hunter: 0,
-    m_drift_art: 0,
-    m_endurance_run: 0,
-    m_velocity_club: 0,
+    m_city_commute: 0,
+    m_precision_park: 0,
+    m_explorer: 0,
+    m_grand_tourer: 0,
+    m_waypoint_pro: 0,
   },
   claimedMissions: [],
   unlockedAchievements: [],
   stats: {
-    totalRaces: 0,
-    wins: 0,
+    totalDrives: 0,
+    parksCompleted: 0,
+    landmarksDiscovered: 0,
+    waypointsCleared: 0,
     totalDistanceKm: 0,
-    totalDriftPoints: 0,
-    bestSingleDrift: 0,
     topSpeedKmh: 0,
   },
 };
@@ -104,31 +98,67 @@ const INITIAL_PROFILE: PlayerProfileState = {
 function loadSavedProfile(): PlayerProfileState {
   if (typeof window === 'undefined' || !window.localStorage) return INITIAL_PROFILE;
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw =
+      window.localStorage.getItem(STORAGE_KEY) ??
+      window.localStorage.getItem(LEGACY_STORAGE_KEY);
     if (!raw) return INITIAL_PROFILE;
-    const parsed = JSON.parse(raw) as Partial<PlayerProfileState>;
+    const parsed = JSON.parse(raw) as Partial<PlayerProfileState> & {
+      stats?: Partial<PlayerProfileState['stats']> & { totalRaces?: number };
+    };
     const freeTrackIds = TRACK_SPECS.filter((t) => t.price === 0).map((t) => t.id);
+    const validTrackIds = new Set(TRACK_SPECS.map((t) => t.id));
     const freeCarIds = CAR_SPECS.filter((c) => c.price === 0).map((c) => c.id);
+    const validCarIds = new Set(CAR_SPECS.map((c) => c.id));
+    const safeSelectedTrackId =
+      parsed.selectedTrackId && validTrackIds.has(parsed.selectedTrackId)
+        ? parsed.selectedTrackId
+        : INITIAL_PROFILE.selectedTrackId;
+    const safeSelectedCarId =
+      parsed.selectedCarId && validCarIds.has(parsed.selectedCarId)
+        ? parsed.selectedCarId
+        : INITIAL_PROFILE.selectedCarId;
+    const cleanDriverName =
+      parsed.driverName && parsed.driverName !== 'Apex Driver'
+        ? parsed.driverName
+        : INITIAL_PROFILE.driverName;
+
     return {
       ...INITIAL_PROFILE,
-      ...parsed,
-      unlockedCars: Array.from(new Set([...(parsed.unlockedCars ?? INITIAL_PROFILE.unlockedCars), ...freeCarIds])),
-      unlockedTracks: Array.from(new Set([...(parsed.unlockedTracks ?? INITIAL_PROFILE.unlockedTracks), ...freeTrackIds])),
+      driverName: cleanDriverName,
+      avatarColor: parsed.avatarColor ?? INITIAL_PROFILE.avatarColor,
+      coins: typeof parsed.coins === 'number' ? parsed.coins : INITIAL_PROFILE.coins,
+      xp: typeof parsed.xp === 'number' ? parsed.xp : INITIAL_PROFILE.xp,
+      level: typeof parsed.level === 'number' ? parsed.level : INITIAL_PROFILE.level,
+      selectedCarId: safeSelectedCarId,
+      selectedTrackId: safeSelectedTrackId,
+      unlockedCars: Array.from(
+        new Set([...(parsed.unlockedCars ?? INITIAL_PROFILE.unlockedCars).filter((id) => validCarIds.has(id)), ...freeCarIds])
+      ),
+      unlockedTracks: Array.from(
+        new Set([...(parsed.unlockedTracks ?? INITIAL_PROFILE.unlockedTracks).filter((id) => validTrackIds.has(id)), ...freeTrackIds])
+      ),
       carConfigs: {
         ...buildDefaultCarConfigs(),
         ...(parsed.carConfigs ?? {}),
-      },
-      leaderboards: {
-        ...DEFAULT_LEADERBOARDS,
-        ...(parsed.leaderboards ?? {}),
       },
       missionProgress: {
         ...INITIAL_PROFILE.missionProgress,
         ...(parsed.missionProgress ?? {}),
       },
+      claimedMissions: (parsed.claimedMissions ?? []).filter((id) =>
+        MISSIONS.some((m) => m.id === id)
+      ),
+      unlockedAchievements: (parsed.unlockedAchievements ?? []).filter((id) =>
+        ACHIEVEMENTS.some((a) => a.id === id)
+      ),
       stats: {
         ...INITIAL_PROFILE.stats,
-        ...(parsed.stats ?? {}),
+        totalDrives: parsed.stats?.totalDrives ?? parsed.stats?.totalRaces ?? 0,
+        parksCompleted: parsed.stats?.parksCompleted ?? 0,
+        landmarksDiscovered: parsed.stats?.landmarksDiscovered ?? 0,
+        waypointsCleared: parsed.stats?.waypointsCleared ?? 0,
+        totalDistanceKm: parsed.stats?.totalDistanceKm ?? 0,
+        topSpeedKmh: parsed.stats?.topSpeedKmh ?? 0,
       },
       dailyReward: {
         ...INITIAL_PROFILE.dailyReward,
@@ -141,7 +171,6 @@ function loadSavedProfile(): PlayerProfileState {
   }
 }
 
-// Future backend adapter hook: swap or augment localStorage persistence here
 function persistProfile(state: PlayerProfileState) {
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
@@ -168,7 +197,8 @@ export interface PlayerStore extends PlayerProfileState {
   canClaimDailyReward: () => boolean;
   claimDailyReward: () => { coins: number; xp: number; day: number } | null;
   claimMissionReward: (missionId: string) => boolean;
-  recordRaceResult: (result: RaceResultPayload) => {
+  awardLiveBonus: (coins: number, xp: number) => void;
+  recordDriveResult: (result: DriveResultPayload) => {
     leveledUp: boolean;
     newLevel: number;
     newlyUnlockedAchievements: string[];
@@ -184,7 +214,7 @@ function applyXpAndLevel(coins: number, xp: number, level: number, addCoins: num
   while (nextXp >= xpForLevel(nextLevel)) {
     nextXp -= xpForLevel(nextLevel);
     nextLevel += 1;
-    nextCoins += 300 * nextLevel; // level-up bonus
+    nextCoins += 300 * nextLevel;
     leveledUp = true;
   }
   return { coins: nextCoins, xp: nextXp, level: nextLevel, leveledUp };
@@ -202,9 +232,6 @@ function extractSnapshot(s: PlayerStore): PlayerProfileState {
     unlockedCars: s.unlockedCars,
     unlockedTracks: s.unlockedTracks,
     carConfigs: s.carConfigs,
-    bestLapTimes: s.bestLapTimes,
-    bestDriftScores: s.bestDriftScores,
-    leaderboards: s.leaderboards,
     dailyReward: s.dailyReward,
     missionProgress: s.missionProgress,
     claimedMissions: s.claimedMissions,
@@ -217,7 +244,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
   ...loadSavedProfile(),
 
   setDriverName: (name) => {
-    const clean = name.trim().slice(0, 18) || 'Apex Driver';
+    const clean = name.trim().slice(0, 18) || 'Driver';
     set({ driverName: clean });
     persistProfile(extractSnapshot(get()));
   },
@@ -344,59 +371,35 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
     return true;
   },
 
-  recordRaceResult: (result) => {
+  awardLiveBonus: (coins, xp) => {
+    const state = get();
+    const prog = applyXpAndLevel(state.coins, state.xp, state.level, coins, xp);
+    set({ coins: prog.coins, xp: prog.xp, level: prog.level });
+    persistProfile(extractSnapshot(get()));
+  },
+
+  recordDriveResult: (result) => {
     const state = get();
     const nextStats = {
-      totalRaces: state.stats.totalRaces + (result.completed ? 1 : 0),
-      wins: state.stats.wins + (result.completed && result.position === 1 && result.totalRacers > 1 ? 1 : 0),
+      totalDrives: state.stats.totalDrives + (result.completed ? 1 : 0),
+      parksCompleted: state.stats.parksCompleted + result.parksCompleted,
+      landmarksDiscovered: state.stats.landmarksDiscovered + result.zonesDiscovered,
+      waypointsCleared: state.stats.waypointsCleared + result.waypointsCompleted,
       totalDistanceKm: +(state.stats.totalDistanceKm + result.distanceKm).toFixed(2),
-      totalDriftPoints: state.stats.totalDriftPoints + result.driftScore,
-      bestSingleDrift: Math.max(state.stats.bestSingleDrift, result.driftScore),
       topSpeedKmh: Math.max(state.stats.topSpeedKmh, Math.round(result.topSpeedKmh)),
     };
 
-    const nextBestLaps = { ...state.bestLapTimes };
-    if (result.bestLapMs && (!nextBestLaps[result.trackId] || result.bestLapMs < nextBestLaps[result.trackId]!)) {
-      nextBestLaps[result.trackId] = result.bestLapMs;
-    }
-
-    const nextBestDrift = { ...state.bestDriftScores };
-    if (result.driftScore > (nextBestDrift[result.trackId] ?? 0)) {
-      nextBestDrift[result.trackId] = result.driftScore;
-    }
-
-    // Update leaderboard if we have a valid best lap
-    const nextLeaderboards = { ...state.leaderboards };
-    if (result.bestLapMs) {
-      const carName = CAR_SPECS.find((c) => c.id === result.carId)?.name ?? 'Custom Car';
-      const entry: LeaderboardEntry = {
-        id: `player_${Date.now()}`,
-        driverName: state.driverName,
-        carName,
-        timeMs: Math.round(result.bestLapMs),
-        isPlayer: true,
-        date: getTodayKey(),
-      };
-      const combined = [...(nextLeaderboards[result.trackId] ?? []), entry]
-        .sort((a, b) => a.timeMs - b.timeMs)
-        .slice(0, 10);
-      nextLeaderboards[result.trackId] = combined;
-    }
-
-    // Update mission progress
     const nextMissions = { ...state.missionProgress };
     for (const m of MISSIONS) {
       const prevVal = nextMissions[m.id] ?? 0;
-      if (m.type === 'races' && result.completed) nextMissions[m.id] = prevVal + 1;
-      if (m.type === 'wins' && result.completed && result.position === 1 && result.totalRacers > 1) {
-        nextMissions[m.id] = prevVal + 1;
-      }
-      if (m.type === 'drift_points') nextMissions[m.id] = prevVal + result.driftScore;
+      if (m.type === 'drives' && result.completed) nextMissions[m.id] = prevVal + 1;
+      if (m.type === 'parks') nextMissions[m.id] = prevVal + result.parksCompleted;
+      if (m.type === 'landmarks') nextMissions[m.id] = prevVal + result.zonesDiscovered;
+      if (m.type === 'waypoints') nextMissions[m.id] = prevVal + result.waypointsCompleted;
       if (m.type === 'distance_km') nextMissions[m.id] = +(prevVal + result.distanceKm).toFixed(2);
       if (m.type === 'top_speed') nextMissions[m.id] = Math.max(prevVal, Math.round(result.topSpeedKmh));
     }
 
-    // Check achievements
     const newlyUnlockedAchievements: string[] = [];
     let achievementBonusCoins = 0;
     let achievementBonusXp = 0;
@@ -404,13 +407,13 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
     for (const ach of ACHIEVEMENTS) {
       if (state.unlockedAchievements.includes(ach.id)) continue;
       let val = 0;
-      if (ach.metric === 'wins') val = nextStats.wins;
-      if (ach.metric === 'races') val = nextStats.totalRaces;
+      if (ach.metric === 'drives') val = nextStats.totalDrives;
+      if (ach.metric === 'parks') val = nextStats.parksCompleted;
+      if (ach.metric === 'landmarks') val = nextStats.landmarksDiscovered;
       if (ach.metric === 'cars_unlocked') val = state.unlockedCars.length;
-      if (ach.metric === 'tracks_unlocked') val = state.unlockedTracks.length;
-      if (ach.metric === 'drift_single') val = nextStats.bestSingleDrift;
+      if (ach.metric === 'worlds_unlocked') val = state.unlockedTracks.length;
+      if (ach.metric === 'distance_km') val = nextStats.totalDistanceKm;
       if (ach.metric === 'top_speed') val = nextStats.topSpeedKmh;
-      if (ach.metric === 'level') val = state.level;
 
       if (val >= ach.target) {
         newlyUnlockedAchievements.push(ach.id);
@@ -431,9 +434,6 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
       coins: prog.coins,
       xp: prog.xp,
       level: prog.level,
-      bestLapTimes: nextBestLaps,
-      bestDriftScores: nextBestDrift,
-      leaderboards: nextLeaderboards,
       missionProgress: nextMissions,
       unlockedAchievements: [...state.unlockedAchievements, ...newlyUnlockedAchievements],
       stats: nextStats,

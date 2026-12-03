@@ -1,11 +1,21 @@
 import * as THREE from 'three';
 import { TrackSpec } from '../../types/game';
 import {
+  BuiltRoadNetwork,
+  buildInterconnectedRoadNetwork,
+  JunctionNode,
+  RoadConnectionRef,
+  RoadSegmentChain,
+  RoundaboutData,
+} from './RoadNetwork';
+import {
   createAsphaltTextures,
   createAwningTexture,
   createBuildingFacadeTexture,
-  createCheckeredTexture,
+  createHighwayPortalTexture,
   createHotelFacadeTexture,
+  createParkingSignTexture,
+  createRoadParkingStencilTexture,
   createRiverWaterTexture,
   disposeObjectTree,
 } from '../rendering/rendererUtils';
@@ -27,6 +37,44 @@ export interface TrackHeightSample {
   tangentZ: number;
   nearestIdx: number;
   distToCenter: number;
+  roadId: string;
+  roadName: string;
+  roadWidth: number;
+  nearJunctionRadius: number;
+}
+
+export interface BuiltParkingBay {
+  id: string;
+  name: string;
+  startIdx: number;
+  endIdx: number;
+  midIdx: number;
+  center: THREE.Vector3;
+  tangent: THREE.Vector3;
+  right: THREE.Vector3;
+  heading: number;
+  bayWidth: number;
+  bayLength: number;
+  maxRightOffset: number;
+  highlightMat: THREE.MeshBasicMaterial;
+  markerBeam: THREE.Mesh;
+}
+
+export interface BuiltExplorationZone {
+  id: string;
+  name: string;
+  sampleIdx: number;
+  position: THREE.Vector3;
+  radius: number;
+}
+
+export interface BuiltWaypoint {
+  id: string;
+  name: string;
+  sampleIdx: number;
+  position: THREE.Vector3;
+  ringMesh: THREE.Mesh;
+  ringMat: THREE.MeshBasicMaterial;
 }
 
 export interface BuiltTrack {
@@ -34,11 +82,26 @@ export interface BuiltTrack {
   samples: TrackSample[];
   totalLength: number;
   roadWidth: number;
-  checkpointIndices: number[];
+  roads: RoadSegmentChain[];
+  roundabouts: RoundaboutData[];
+  junctions: JunctionNode[];
+  connections: RoadConnectionRef[];
+  leftJunctionSegments: Set<number>;
+  rightJunctionSegments: Set<number>;
+  parkingBays: BuiltParkingBay[];
+  bayMouthSegments: Set<number>;
+  explorationZones: BuiltExplorationZone[];
+  waypoints: BuiltWaypoint[];
   outline: Array<{ x: number; z: number }>;
+  secondaryOutlines: Array<Array<{ x: number; z: number }>>;
+  roundaboutOutlines: Array<{ x: number; z: number; radius: number }>;
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
-  sampleHeightAt: (x: number, z: number, hintIdx?: number) => TrackHeightSample;
-  setStartLights: (state: 'red' | 'amber' | 'green' | 'off') => void;
+  sampleHeightAt: (x: number, z: number, hintIdx?: number, hintRoadId?: string) => TrackHeightSample;
+  getRoadSamples: (roadId: string) => TrackSample[];
+  getRoadWidth: (roadId: string) => number;
+  getNearestJunctionAhead: BuiltRoadNetwork['getNearestJunctionAhead'];
+  setTargetBay: (activeBayId: string | null) => void;
+  setActiveWaypoint: (activeIndex: number | null) => void;
   updateScenery?: (elapsed: number) => void;
   dispose: () => void;
 }
@@ -174,7 +237,9 @@ function sampleTerrainHeight(
   samples: TrackSample[],
   corridorWidth: number,
   spec: TrackSpec,
-  river: RiverConfig | null
+  river: RiverConfig | null,
+  bayZones?: Array<{ x: number; y: number; z: number; r: number }>,
+  roadNetwork?: BuiltRoadNetwork
 ): { y: number; dist: number; riverDist: number } {
   let minD2 = Infinity;
   let nearestY = 0;
@@ -191,6 +256,22 @@ function sampleTerrainHeight(
 
   const dist = Math.sqrt(minD2);
   const riverDist = river ? distanceToRiver(wx, wz, river) : Infinity;
+
+  if (bayZones) {
+    for (let b = 0; b < bayZones.length; b++) {
+      const bz = bayZones[b];
+      if ((wx - bz.x) * (wx - bz.x) + (wz - bz.z) * (wz - bz.z) < bz.r * bz.r) {
+        return { y: bz.y - 0.22, dist, riverDist };
+      }
+    }
+  }
+
+  if (roadNetwork) {
+    const netY = roadNetwork.sampleTerrainFlattenY(wx, wz);
+    if (netY !== null) {
+      return { y: netY, dist, riverDist };
+    }
+  }
 
   const hills =
     (Math.sin(wx * 0.014) * Math.cos(wz * 0.013) * 14 +
@@ -288,7 +369,129 @@ export function buildProceduralTrack(
   const wallThickness = 0.55;
   const wallHeight = 1.12;
 
-  // 1. Road Surface, Curbs, Verge Shoulder, and Solid 3D Capped Barriers
+  // Build river config early so parking bays avoid bridges and river channels
+  const river = buildRiverConfig(spec);
+  const isBridgeSample = new Array<boolean>(sampleCount).fill(false);
+  for (let i = 0; i < sampleCount; i++) {
+    const p = samples[i].position;
+    const rd = river ? distanceToRiver(p.x, p.z, river) : Infinity;
+    const overRiver = river !== null && rd < river.halfWidth + 26 && p.y > river.waterY + 2.0;
+    if (overRiver || p.y > 4.2) {
+      isBridgeSample[i] = true;
+    }
+  }
+
+  // Select 4 straight/gentle right-shoulder segments for Drivable Roadside Parking Bays
+  const bayNames = ['Cafe Rest Stop', 'Scenic Overlook', 'Parkway Pull-In', 'Roadside Service Bay'];
+  const baySpecs: Array<{ name: string; startIdx: number; endIdx: number; midIdx: number }> = [];
+  const bayMouthSegments = new Set<number>();
+  const baySampleSet = new Set<number>();
+  const bayTargets = [0.16, 0.40, 0.64, 0.85];
+
+  for (let b = 0; b < bayTargets.length; b++) {
+    const baseIdx = Math.floor(bayTargets[b] * sampleCount);
+    let chosenMid = -1;
+    let bestScore = Infinity;
+
+    for (let offset = -24; offset <= 24; offset++) {
+      const cand = (baseIdx + offset + sampleCount) % sampleCount;
+      if (cand < 14 || cand > sampleCount - 14) continue;
+      let valid = true;
+      let curvSum = 0;
+      for (let k = cand - 4; k <= cand + 4; k++) {
+        if (isBridgeSample[k] || baySampleSet.has(k)) {
+          valid = false;
+          break;
+        }
+        curvSum += samples[k].curvature;
+      }
+      if (!valid) continue;
+      const slopePenalty = Math.abs(samples[cand].tangent.y) * 18;
+      const score = curvSum + slopePenalty + Math.abs(offset) * 0.015;
+      if (score < bestScore) {
+        bestScore = score;
+        chosenMid = cand;
+      }
+    }
+
+    if (chosenMid === -1) {
+      // Fallback: pick any non-bridge slice near target
+      for (let offset = -40; offset <= 40; offset++) {
+        const cand = (baseIdx + offset + sampleCount) % sampleCount;
+        if (cand < 10 || cand > sampleCount - 10) continue;
+        if (!isBridgeSample[cand] && !baySampleSet.has(cand)) {
+          chosenMid = cand;
+          break;
+        }
+      }
+    }
+
+    if (chosenMid !== -1) {
+      const startIdx = chosenMid - 2;
+      const endIdx = chosenMid + 2;
+      baySpecs.push({ name: bayNames[b % bayNames.length], startIdx, endIdx, midIdx: chosenMid });
+      for (let seg = startIdx; seg < endIdx; seg++) {
+        bayMouthSegments.add(seg);
+      }
+      for (let k = startIdx - 1; k <= endIdx + 1; k++) {
+        baySampleSet.add(k);
+      }
+    }
+  }
+
+  // 1. Shared Road Materials & Interconnected Road Network
+  const asphaltTextures = createAsphaltTextures(renderer, spec.roadColor, spec.isNight);
+  const roadMat = new THREE.MeshStandardMaterial({
+    map: asphaltTextures.map,
+    bumpMap: asphaltTextures.bumpMap,
+    bumpScale: 0.03,
+    roughnessMap: asphaltTextures.roughnessMap,
+    roughness: spec.isNight ? 0.55 : 0.85,
+    metalness: spec.isNight ? 0.22 : 0.06,
+  });
+  const curbMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.55,
+    metalness: 0.1,
+    emissive: spec.isNight ? new THREE.Color(spec.accentColor) : new THREE.Color(0x000000),
+    emissiveIntensity: spec.isNight ? 0.30 : 0,
+  });
+  const shoulderMat = new THREE.MeshStandardMaterial({
+    color: spec.isNight ? 0x161b26 : 0x475569,
+    roughness: 0.9,
+    metalness: 0.05,
+  });
+  const wallMat = new THREE.MeshStandardMaterial({
+    color: spec.isNight ? 0x1f2937 : 0x94a3b8,
+    roughness: 0.48,
+    metalness: 0.42,
+    side: THREE.DoubleSide,
+  });
+  const stripMat = new THREE.MeshStandardMaterial({
+    color: spec.accentColor,
+    emissive: spec.accentColor,
+    emissiveIntensity: spec.isNight ? 1.55 : 0.25,
+    roughness: 0.3,
+    side: THREE.DoubleSide,
+  });
+
+  const roadNetwork = buildInterconnectedRoadNetwork(
+    group,
+    spec,
+    samples,
+    baySampleSet,
+    isBridgeSample,
+    river,
+    roadMat,
+    curbMat,
+    shoulderMat,
+    wallMat,
+    stripMat,
+    renderer,
+    quality
+  );
+
+  // Main Loop Road Surface, Curbs, Verge Shoulder, and Solid 3D Capped Barriers (with bay & junction openings!)
   const roadVerts: number[] = [];
   const roadUvs: number[] = [];
   const roadIndices: number[] = [];
@@ -345,7 +548,6 @@ export function buildProceduralTrack(
     shoulderVerts.push(sro.x, sro.y + 0.015, sro.z);
 
     // Solid 3D rectangular barriers (8 verts per slice: 4 left, 4 right)
-    // Left wall: inner-bot (0), inner-top (1), outer-top (2), outer-bot (3)
     const lIn = _tmpVec.copy(s.position).addScaledVector(s.right, -wallInnerOffset);
     wallVerts.push(lIn.x, lIn.y - 0.05, lIn.z);
     wallVerts.push(lIn.x, lIn.y + wallHeight, lIn.z);
@@ -353,7 +555,6 @@ export function buildProceduralTrack(
     wallVerts.push(lOut.x, lOut.y + wallHeight, lOut.z);
     wallVerts.push(lOut.x, lOut.y - 0.05, lOut.z);
 
-    // Right wall: inner-bot (4), inner-top (5), outer-top (6), outer-bot (7)
     const rIn = _tmpVec.copy(s.position).addScaledVector(s.right, wallInnerOffset);
     wallVerts.push(rIn.x, rIn.y - 0.05, rIn.z);
     wallVerts.push(rIn.x, rIn.y + wallHeight, rIn.z);
@@ -374,40 +575,49 @@ export function buildProceduralTrack(
       roadIndices.push(rBase, rBase + 1, rBase + 2);
       roadIndices.push(rBase + 1, rBase + 3, rBase + 2);
 
+      const openLeftMouth = roadNetwork.leftJunctionSegments.has(i);
+      const openRightMouth = bayMouthSegments.has(i) || roadNetwork.rightJunctionSegments.has(i);
       const cBase = i * 4;
-      curbIndices.push(cBase, cBase + 1, cBase + 4);
-      curbIndices.push(cBase + 1, cBase + 5, cBase + 4);
-      curbIndices.push(cBase + 2, cBase + 3, cBase + 6);
-      curbIndices.push(cBase + 3, cBase + 7, cBase + 6);
-
-      shoulderIndices.push(cBase, cBase + 1, cBase + 4);
-      shoulderIndices.push(cBase + 1, cBase + 5, cBase + 4);
-      shoulderIndices.push(cBase + 2, cBase + 3, cBase + 6);
-      shoulderIndices.push(cBase + 3, cBase + 7, cBase + 6);
+      if (!openLeftMouth) {
+        curbIndices.push(cBase, cBase + 1, cBase + 4);
+        curbIndices.push(cBase + 1, cBase + 5, cBase + 4);
+        shoulderIndices.push(cBase, cBase + 1, cBase + 4);
+        shoulderIndices.push(cBase + 1, cBase + 5, cBase + 4);
+      }
+      if (!openRightMouth) {
+        curbIndices.push(cBase + 2, cBase + 3, cBase + 6);
+        curbIndices.push(cBase + 3, cBase + 7, cBase + 6);
+        shoulderIndices.push(cBase + 2, cBase + 3, cBase + 6);
+        shoulderIndices.push(cBase + 3, cBase + 7, cBase + 6);
+      }
 
       const wBase = i * 8;
       const wNext = (i + 1) * 8;
-      // Left wall: inner face, top face, outer face
-      wallIndices.push(wBase + 0, wNext + 0, wBase + 1);
-      wallIndices.push(wBase + 1, wNext + 0, wNext + 1);
-      wallIndices.push(wBase + 1, wNext + 1, wBase + 2);
-      wallIndices.push(wBase + 2, wNext + 1, wNext + 2);
-      wallIndices.push(wBase + 2, wNext + 2, wBase + 3);
-      wallIndices.push(wBase + 3, wNext + 2, wNext + 3);
+      // Left wall: omit across left-side junction mouths
+      if (!openLeftMouth) {
+        wallIndices.push(wBase + 0, wNext + 0, wBase + 1);
+        wallIndices.push(wBase + 1, wNext + 0, wNext + 1);
+        wallIndices.push(wBase + 1, wNext + 1, wBase + 2);
+        wallIndices.push(wBase + 2, wNext + 1, wNext + 2);
+        wallIndices.push(wBase + 2, wNext + 2, wBase + 3);
+        wallIndices.push(wBase + 3, wNext + 2, wNext + 3);
 
-      // Right wall: inner face, top face, outer face
-      wallIndices.push(wBase + 4, wBase + 5, wNext + 4);
-      wallIndices.push(wBase + 5, wNext + 5, wNext + 4);
-      wallIndices.push(wBase + 5, wBase + 6, wNext + 5);
-      wallIndices.push(wBase + 6, wNext + 6, wNext + 5);
-      wallIndices.push(wBase + 6, wBase + 7, wNext + 6);
-      wallIndices.push(wBase + 7, wNext + 7, wNext + 6);
+        stripIndices.push(cBase, cBase + 4, cBase + 1);
+        stripIndices.push(cBase + 1, cBase + 4, cBase + 5);
+      }
 
-      // Reflective inner ribbons
-      stripIndices.push(cBase, cBase + 4, cBase + 1);
-      stripIndices.push(cBase + 1, cBase + 4, cBase + 5);
-      stripIndices.push(cBase + 2, cBase + 3, cBase + 6);
-      stripIndices.push(cBase + 3, cBase + 7, cBase + 6);
+      // Right wall: omit across parking bay & right-side junction mouths
+      if (!openRightMouth) {
+        wallIndices.push(wBase + 4, wBase + 5, wNext + 4);
+        wallIndices.push(wBase + 5, wNext + 5, wNext + 4);
+        wallIndices.push(wBase + 5, wBase + 6, wNext + 5);
+        wallIndices.push(wBase + 6, wNext + 6, wNext + 5);
+        wallIndices.push(wBase + 6, wBase + 7, wNext + 6);
+        wallIndices.push(wBase + 7, wNext + 7, wNext + 6);
+
+        stripIndices.push(cBase + 2, cBase + 3, cBase + 6);
+        stripIndices.push(cBase + 3, cBase + 7, cBase + 6);
+      }
     }
   }
 
@@ -416,16 +626,6 @@ export function buildProceduralTrack(
   roadGeo.setAttribute('uv', new THREE.Float32BufferAttribute(roadUvs, 2));
   roadGeo.setIndex(roadIndices);
   roadGeo.computeVertexNormals();
-
-  const asphaltTextures = createAsphaltTextures(renderer, spec.roadColor, spec.isNight);
-  const roadMat = new THREE.MeshStandardMaterial({
-    map: asphaltTextures.map,
-    bumpMap: asphaltTextures.bumpMap,
-    bumpScale: 0.03,
-    roughnessMap: asphaltTextures.roughnessMap,
-    roughness: spec.isNight ? 0.55 : 0.85,
-    metalness: spec.isNight ? 0.22 : 0.06,
-  });
   const roadMesh = new THREE.Mesh(roadGeo, roadMat);
   roadMesh.receiveShadow = true;
   group.add(roadMesh);
@@ -435,13 +635,6 @@ export function buildProceduralTrack(
   curbGeo.setAttribute('color', new THREE.Float32BufferAttribute(curbColors, 3));
   curbGeo.setIndex(curbIndices);
   curbGeo.computeVertexNormals();
-  const curbMat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    roughness: 0.55,
-    metalness: 0.1,
-    emissive: spec.isNight ? new THREE.Color(spec.accentColor) : new THREE.Color(0x000000),
-    emissiveIntensity: spec.isNight ? 0.30 : 0,
-  });
   const curbMesh = new THREE.Mesh(curbGeo, curbMat);
   curbMesh.receiveShadow = true;
   group.add(curbMesh);
@@ -450,11 +643,6 @@ export function buildProceduralTrack(
   shoulderGeo.setAttribute('position', new THREE.Float32BufferAttribute(shoulderVerts, 3));
   shoulderGeo.setIndex(shoulderIndices);
   shoulderGeo.computeVertexNormals();
-  const shoulderMat = new THREE.MeshStandardMaterial({
-    color: spec.isNight ? 0x161b26 : 0x475569,
-    roughness: 0.9,
-    metalness: 0.05,
-  });
   const shoulderMesh = new THREE.Mesh(shoulderGeo, shoulderMat);
   shoulderMesh.receiveShadow = true;
   group.add(shoulderMesh);
@@ -463,11 +651,6 @@ export function buildProceduralTrack(
   wallGeo.setAttribute('position', new THREE.Float32BufferAttribute(wallVerts, 3));
   wallGeo.setIndex(wallIndices);
   wallGeo.computeVertexNormals();
-  const wallMat = new THREE.MeshStandardMaterial({
-    color: spec.isNight ? 0x1f2937 : 0x94a3b8,
-    roughness: 0.48,
-    metalness: 0.42,
-  });
   const wallMesh = new THREE.Mesh(wallGeo, wallMat);
   wallMesh.castShadow = quality === 'high';
   wallMesh.receiveShadow = true;
@@ -477,122 +660,247 @@ export function buildProceduralTrack(
   stripGeo.setAttribute('position', new THREE.Float32BufferAttribute(stripVerts, 3));
   stripGeo.setIndex(stripIndices);
   stripGeo.computeVertexNormals();
-  const stripMat = new THREE.MeshStandardMaterial({
-    color: spec.accentColor,
-    emissive: spec.accentColor,
-    emissiveIntensity: spec.isNight ? 1.55 : 0.25,
-    roughness: 0.3,
-    side: THREE.DoubleSide,
-  });
   const stripMesh = new THREE.Mesh(stripGeo, stripMat);
   group.add(stripMesh);
 
-  // 2. Start / Finish Line Strip, Starting Grid Boxes & Gantry Arch with Live Start Lights
-  const startSample = samples[0];
-  const finishAngle = Math.atan2(startSample.tangent.x, startSample.tangent.z);
-
-  const lineTex = createCheckeredTexture(renderer);
-  const lineGeo = new THREE.PlaneGeometry(spec.roadWidth, 4.2);
-  lineGeo.rotateX(-Math.PI / 2);
-  const lineMat = new THREE.MeshStandardMaterial({
-    map: lineTex,
-    roughness: 0.5,
+  // 1b. Build Paved Roadside Parking Bays, Stall Markings, Wheel Stops & P Signposts
+  const parkingBays: BuiltParkingBay[] = [];
+  const bayMat = new THREE.MeshStandardMaterial({
+    color: spec.isNight ? 0x1a202c : 0x333944,
+    roughness: 0.86,
+    metalness: 0.06,
+  });
+  const stallLineMat = new THREE.MeshBasicMaterial({
+    color: 0xf8fafc,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
   });
-  const finishStrip = new THREE.Mesh(lineGeo, lineMat);
-  finishStrip.position.copy(startSample.position).add(new THREE.Vector3(0, 0.055, 0));
-  finishStrip.rotation.y = finishAngle;
-  finishStrip.receiveShadow = true;
-  group.add(finishStrip);
-
-  // Starting grid paint boxes behind start line
-  const gridMat = new THREE.MeshBasicMaterial({
-    color: 0xe2e8f0,
+  const wheelStopMat = new THREE.MeshStandardMaterial({ color: 0xfbbf24, roughness: 0.65 });
+  const signPostMat = new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.6, roughness: 0.35 });
+  const roadCornerStencilTex = createRoadParkingStencilTexture(renderer);
+  const roadCornerStencilMat = new THREE.MeshBasicMaterial({
+    map: roadCornerStencilTex,
     transparent: true,
-    opacity: 0.65,
+    depthWrite: false,
     polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
-  });
-  const gridBarGeo = new THREE.PlaneGeometry(2.8, 0.32);
-  gridBarGeo.rotateX(-Math.PI / 2);
-  for (let slot = 0; slot < 4; slot++) {
-    const backIdx = (sampleCount - (2 + slot * 2)) % sampleCount;
-    const gs = samples[backIdx];
-    const laneSide = slot % 2 === 0 ? -1 : 1;
-    const gPos = gs.position.clone().addScaledVector(gs.right, laneSide * (spec.roadWidth * 0.2));
-    const gridMark = new THREE.Mesh(gridBarGeo, gridMat);
-    gridMark.position.set(gPos.x, gPos.y + 0.05, gPos.z);
-    gridMark.rotation.y = Math.atan2(gs.tangent.x, gs.tangent.z);
-    group.add(gridMark);
-  }
-
-  const gantryGroup = new THREE.Group();
-  gantryGroup.position.copy(startSample.position);
-  gantryGroup.rotation.y = finishAngle;
-  const gantryMat = new THREE.MeshStandardMaterial({ color: 0x111827, metalness: 0.72, roughness: 0.28 });
-  const accentMat = new THREE.MeshStandardMaterial({
-    color: spec.accentColor,
-    emissive: spec.accentColor,
-    emissiveIntensity: 1.4,
-    roughness: 0.25,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
   });
 
-  for (const side of [-1, 1]) {
-    const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.95, 8.4, 1.25), gantryMat);
-    pillar.position.set(side * (halfRoad + 1.5), 4.2, 0);
-    pillar.castShadow = true;
-    gantryGroup.add(pillar);
+  const bayOutwardEdge = halfRoad + 8.6;
+  for (let bi = 0; bi < baySpecs.length; bi++) {
+    const bs = baySpecs[bi];
+    const midS = samples[bs.midIdx];
+    const bayYaw = Math.atan2(midS.tangent.x, midS.tangent.z);
+    const startS = samples[bs.startIdx];
+    const endS = samples[bs.endIdx];
+    const bayLen = Math.max(10, startS.position.distanceTo(endS.position));
+
+    // Paved bay deck connecting seamlessly from road edge (+halfRoad) to +bayOutwardEdge
+    const apronVerts: number[] = [];
+    const apronIndices: number[] = [];
+    const segLen = bs.endIdx - bs.startIdx + 1;
+    for (let k = 0; k < segLen; k++) {
+      const sp = samples[bs.startIdx + k];
+      const inPt = _tmpVec.copy(sp.position).addScaledVector(sp.right, halfRoad - 0.05);
+      apronVerts.push(inPt.x, inPt.y + 0.032, inPt.z);
+      const outPt = _tmpVec.copy(sp.position).addScaledVector(sp.right, bayOutwardEdge);
+      apronVerts.push(outPt.x, outPt.y + 0.032, outPt.z);
+      if (k < segLen - 1) {
+        const b = k * 2;
+        apronIndices.push(b, b + 1, b + 2, b + 1, b + 3, b + 2);
+      }
+    }
+    const apronGeo = new THREE.BufferGeometry();
+    apronGeo.setAttribute('position', new THREE.Float32BufferAttribute(apronVerts, 3));
+    apronGeo.setIndex(apronIndices);
+    apronGeo.computeVertexNormals();
+    const apronMesh = new THREE.Mesh(apronGeo, bayMat);
+    apronMesh.receiveShadow = true;
+    group.add(apronMesh);
+
+    // Outer bay concrete perimeter curb + side walls wrapping bay edge
+    const outerBack = new THREE.Mesh(new THREE.BoxGeometry(0.55, 1.05, bayLen + 0.5), wallMat);
+    outerBack.position
+      .copy(midS.position)
+      .addScaledVector(midS.right, bayOutwardEdge + 0.25)
+      .add(new THREE.Vector3(0, 0.5, 0));
+    outerBack.rotation.y = bayYaw;
+    outerBack.receiveShadow = true;
+    group.add(outerBack);
+
+    const sideWallLen = bayOutwardEdge - wallInnerOffset + 0.4;
+    for (const endSample of [startS, endS]) {
+      const endCenter = endSample.position
+        .clone()
+        .addScaledVector(endSample.right, wallInnerOffset + sideWallLen * 0.5);
+      const sideWall = new THREE.Mesh(new THREE.BoxGeometry(sideWallLen, 1.05, 0.52), wallMat);
+      sideWall.position.set(endCenter.x, endSample.position.y + 0.5, endCenter.z);
+      sideWall.rotation.y = Math.atan2(endSample.tangent.x, endSample.tangent.z);
+      group.add(sideWall);
+    }
+
+    // Center bay stall marker box (parallel roadside stall: ~3.5m wide x 6.4m long)
+    const stallCenter = midS.position
+      .clone()
+      .addScaledVector(midS.right, halfRoad + 4.35);
+    const stallY = midS.position.y + 0.045;
+
+    const lineSideGeo = new THREE.PlaneGeometry(3.4, 0.18);
+    lineSideGeo.rotateX(-Math.PI / 2);
+    for (const zOff of [-3.3, 3.3]) {
+      const l = new THREE.Mesh(lineSideGeo, stallLineMat);
+      l.position
+        .copy(stallCenter)
+        .addScaledVector(midS.tangent, zOff)
+        .setY(stallY);
+      l.rotation.y = bayYaw;
+      group.add(l);
+    }
+    const backLineGeo = new THREE.PlaneGeometry(0.18, 6.78);
+    backLineGeo.rotateX(-Math.PI / 2);
+    const backLine = new THREE.Mesh(backLineGeo, stallLineMat);
+    backLine.position
+      .copy(stallCenter)
+      .addScaledVector(midS.right, 1.7)
+      .setY(stallY);
+    backLine.rotation.y = bayYaw;
+    group.add(backLine);
+
+    // Concrete wheel stop bumper along outer bay edge
+    const stopBar = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.16, 4.4), wheelStopMat);
+    stopBar.position
+      .copy(stallCenter)
+      .addScaledVector(midS.right, 2.2)
+      .setY(midS.position.y + 0.10);
+    stopBar.rotation.y = bayYaw;
+    group.add(stopBar);
+
+    // Road-surface "P PARKING" corner label painted directly on the right edge corner of the road
+    const cornerStencilPos = startS.position
+      .clone()
+      .addScaledVector(startS.right, halfRoad - 1.35)
+      .addScaledVector(startS.tangent, 2.2);
+    const cornerStencilGeo = new THREE.PlaneGeometry(2.3, 4.4);
+    cornerStencilGeo.rotateX(-Math.PI / 2);
+    const cornerStencilMesh = new THREE.Mesh(cornerStencilGeo, roadCornerStencilMat);
+    cornerStencilMesh.position.set(cornerStencilPos.x, startS.position.y + 0.044, cornerStencilPos.z);
+    cornerStencilMesh.rotation.y = Math.atan2(-startS.tangent.x, -startS.tangent.z);
+    group.add(cornerStencilMesh);
+
+    // Upright blue "P PARKING" sign post placed right on the right edge corner of the road facing approaching cars
+    const signTex = createParkingSignTexture(renderer, bs.name);
+    const signFaceMat = new THREE.MeshStandardMaterial({
+      map: signTex,
+      roughness: 0.35,
+      emissive: spec.isNight ? new THREE.Color(0x0f172a) : new THREE.Color(0x000000),
+    });
+    const cornerSignPos = startS.position
+      .clone()
+      .addScaledVector(startS.right, halfRoad + 1.6)
+      .addScaledVector(startS.tangent, -0.4);
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.10, 3.2, 8), signPostMat);
+    post.position.set(cornerSignPos.x, startS.position.y + 1.6, cornerSignPos.z);
+    group.add(post);
+    const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.12, 0.22), signPostMat);
+    bracket.position.set(cornerSignPos.x, startS.position.y + 2.55, cornerSignPos.z);
+    group.add(bracket);
+    const signBoard = new THREE.Mesh(new THREE.BoxGeometry(1.35, 1.35, 0.10), signFaceMat);
+    signBoard.position.set(cornerSignPos.x, startS.position.y + 3.15, cornerSignPos.z);
+    signBoard.rotation.y = Math.atan2(-startS.tangent.x, -startS.tangent.z);
+    group.add(signBoard);
+
+    // Highlight frame & subtle vertical beacon for active parking challenge
+    const highlightMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.45,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    });
+    const highlightGeo = new THREE.PlaneGeometry(3.3, 6.4);
+    highlightGeo.rotateX(-Math.PI / 2);
+    const highlightMesh = new THREE.Mesh(highlightGeo, highlightMat);
+    highlightMesh.position.set(stallCenter.x, stallY + 0.012, stallCenter.z);
+    highlightMesh.rotation.y = bayYaw;
+    group.add(highlightMesh);
+
+    const beamGeo = new THREE.CylinderGeometry(1.4, 1.4, 6.5, 18, 1, true);
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.16,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const markerBeam = new THREE.Mesh(beamGeo, beamMat);
+    markerBeam.position.set(stallCenter.x, stallY + 3.25, stallCenter.z);
+    markerBeam.visible = false;
+    group.add(markerBeam);
+
+    parkingBays.push({
+      id: `bay_${bi}`,
+      name: bs.name,
+      startIdx: bs.startIdx,
+      endIdx: bs.endIdx,
+      midIdx: bs.midIdx,
+      center: stallCenter,
+      tangent: midS.tangent.clone(),
+      right: midS.right.clone(),
+      heading: Math.atan2(-midS.tangent.x, -midS.tangent.z),
+      bayWidth: 3.4,
+      bayLength: 6.4,
+      maxRightOffset: bayOutwardEdge - 1.1,
+      highlightMat,
+      markerBeam,
+    });
   }
-  const crossBeam = new THREE.Mesh(new THREE.BoxGeometry(spec.roadWidth + 4.4, 1.55, 1.45), gantryMat);
-  crossBeam.position.set(0, 7.7, 0);
-  crossBeam.castShadow = true;
-  gantryGroup.add(crossBeam);
 
-  const bannerStrip = new THREE.Mesh(new THREE.BoxGeometry(spec.roadWidth + 2.6, 0.30, 1.52), accentMat);
-  bannerStrip.position.set(0, 7.3, 0);
-  gantryGroup.add(bannerStrip);
-
-  // Start light pods (facing approaching cars on -Z and visible from behind)
-  const startLightMat = new THREE.MeshStandardMaterial({
-    color: 0xef4444,
-    emissive: 0xef4444,
-    emissiveIntensity: 2.2,
-    roughness: 0.2,
-  });
-  const bulbGeo = new THREE.CylinderGeometry(0.28, 0.28, 1.62, 16);
-  bulbGeo.rotateX(Math.PI / 2);
-  for (const lx of [-2.4, -0.8, 0.8, 2.4]) {
-    const bulb = new THREE.Mesh(bulbGeo, startLightMat);
-    bulb.position.set(lx, 6.72, 0);
-    gantryGroup.add(bulb);
-  }
-  group.add(gantryGroup);
-
-  const setStartLights = (state: 'red' | 'amber' | 'green' | 'off') => {
-    if (state === 'red') {
-      startLightMat.color.setHex(0xef4444);
-      startLightMat.emissive.setHex(0xef4444);
-      startLightMat.emissiveIntensity = 2.6;
-    } else if (state === 'amber') {
-      startLightMat.color.setHex(0xf59e0b);
-      startLightMat.emissive.setHex(0xf59e0b);
-      startLightMat.emissiveIntensity = 2.6;
-    } else if (state === 'green') {
-      startLightMat.color.setHex(0x10b981);
-      startLightMat.emissive.setHex(0x10b981);
-      startLightMat.emissiveIntensity = 3.0;
-    } else {
-      startLightMat.color.setHex(0x1e293b);
-      startLightMat.emissive.setHex(0x000000);
-      startLightMat.emissiveIntensity = 0;
+  const setTargetBay = (activeBayId: string | null) => {
+    for (const bay of parkingBays) {
+      const isTarget = activeBayId === bay.id;
+      bay.highlightMat.color.setHex(isTarget ? 0x10b981 : 0x38bdf8);
+      bay.highlightMat.opacity = isTarget ? 0.65 : 0.25;
+      bay.markerBeam.visible = isTarget;
     }
   };
 
-  // 3. Extended Horizon Ground Terrain + Riverbed Carving
-  const river = buildRiverConfig(spec);
+  // 2. Highway Welcome Portal Arch (No racing start lights or checkered lines)
+  const startSample = samples[0];
+  const portalAngle = Math.atan2(startSample.tangent.x, startSample.tangent.z);
+
+  const gantryGroup = new THREE.Group();
+  gantryGroup.position.copy(startSample.position);
+  gantryGroup.rotation.y = portalAngle;
+  const gantryMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.65, roughness: 0.35 });
+  const portalTex = createHighwayPortalTexture(renderer, spec.name, spec.region, spec.accentColor);
+  const signPanelMat = new THREE.MeshStandardMaterial({
+    map: portalTex,
+    roughness: 0.42,
+    emissive: spec.isNight ? new THREE.Color(0x0f172a) : new THREE.Color(0x000000),
+  });
+
+  for (const side of [-1, 1]) {
+    const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.78, 7.6, 0.95), gantryMat);
+    pillar.position.set(side * (halfRoad + 1.45), 3.8, 0);
+    pillar.castShadow = true;
+    gantryGroup.add(pillar);
+  }
+  const crossBeam = new THREE.Mesh(new THREE.BoxGeometry(spec.roadWidth + 4.0, 0.62, 0.85), gantryMat);
+  crossBeam.position.set(0, 7.25, 0);
+  crossBeam.castShadow = true;
+  gantryGroup.add(crossBeam);
+
+  const signBoardGeo = new THREE.BoxGeometry(spec.roadWidth * 0.82, 1.95, 0.22);
+  const highwaySign = new THREE.Mesh(signBoardGeo, signPanelMat);
+  highwaySign.position.set(0, 6.45, 0);
+  gantryGroup.add(highwaySign);
+  group.add(gantryGroup);
+
+  // 3. Extended Horizon Ground Terrain + Riverbed Carving + Flat Parking Pads
   const centerX = (minX + maxX) / 2;
   const centerZ = (minZ + maxZ) / 2;
   const groundSize = 2900;
@@ -601,13 +909,20 @@ export function buildProceduralTrack(
   groundGeo.rotateX(-Math.PI / 2);
   const gPos = groundGeo.attributes.position;
 
+  const bayFlattenZones = parkingBays.map((b) => ({
+    x: b.center.x,
+    y: b.center.y,
+    z: b.center.z,
+    r: 13.5,
+  }));
+
   const corridorWidth = halfRoad + curbWidth + 7.5;
   for (let i = 0; i < gPos.count; i++) {
     const gx = gPos.getX(i);
     const gz = gPos.getZ(i);
     const wx = gx + centerX;
     const wz = gz + centerZ;
-    const terrain = sampleTerrainHeight(wx, wz, samples, corridorWidth, spec, river);
+    const terrain = sampleTerrainHeight(wx, wz, samples, corridorWidth, spec, river, bayFlattenZones, roadNetwork);
     gPos.setY(i, terrain.y);
   }
   groundGeo.computeVertexNormals();
@@ -634,13 +949,13 @@ export function buildProceduralTrack(
       clearcoatRoughness: 0.10,
     });
     const water = new THREE.Mesh(waterGeo, waterMat);
-    water.position.set(centerX + 520, -2.4, centerZ);
+    water.position.set(centerX + 560, -2.4, centerZ);
     group.add(water);
   }
 
   // Flowing River Ribbon, Riverbank Boulders, Boats & 3D Structural Bridges
   const updateRiver = river
-    ? buildRiverSystem(group, river, samples, renderer, quality, halfRoad + 10)
+    ? buildRiverSystem(group, river, samples, renderer, quality, halfRoad + 10, roadNetwork)
     : undefined;
 
   buildTrackBridges(
@@ -655,7 +970,7 @@ export function buildProceduralTrack(
     quality
   );
 
-  // 4. Instanced Environment Scenery, Buildings, Parks, Nature & Spectators
+  // 4. Instanced Environment Scenery, Buildings, Parks, Nature & Pedestrians
   const { updateScenery: updateHumanScenery } = buildInstancedScenery(
     group,
     spec,
@@ -664,106 +979,102 @@ export function buildProceduralTrack(
     renderer,
     quality,
     halfRoad + 11.5,
-    corridorWidth
+    corridorWidth,
+    parkingBays,
+    baySampleSet,
+    roadNetwork
   );
 
-  const updateScenery =
-    updateRiver || updateHumanScenery
-      ? (elapsed: number) => {
-          updateRiver?.(elapsed);
-          updateHumanScenery?.(elapsed);
-        }
-      : undefined;
+  const updateScenery = (elapsed: number) => {
+    updateRiver?.(elapsed);
+    updateHumanScenery?.(elapsed);
+    roadNetwork.updateSignals(elapsed);
+  };
 
-  // 5. Checkpoints & Outline
-  const checkpointCount = 12;
-  const checkpointIndices: number[] = [];
-  for (let c = 1; c <= checkpointCount; c++) {
-    checkpointIndices.push(Math.floor((c / checkpointCount) * sampleCount) % sampleCount);
+  // 5. Exploration Landmarks & Waypoint Gates
+  const landmarkNames = [
+    `${spec.region} District`,
+    river ? 'River Crossing Span' : 'Scenic Vista Point',
+    'Lakeside Promenade',
+    'Boulevard District',
+  ];
+  const explorationZones: BuiltExplorationZone[] = [0.18, 0.43, 0.68, 0.90].map((frac, zi) => {
+    const sIdx = Math.floor(frac * sampleCount) % sampleCount;
+    const s = samples[sIdx];
+    return {
+      id: `zone_${zi}`,
+      name: landmarkNames[zi % landmarkNames.length],
+      sampleIdx: sIdx,
+      position: s.position.clone(),
+      radius: 26,
+    };
+  });
+
+  const waypointCount = 8;
+  const waypoints: BuiltWaypoint[] = [];
+  const wpRingGeo = new THREE.TorusGeometry(halfRoad * 0.55, 0.24, 10, 28, Math.PI);
+  for (let w = 0; w < waypointCount; w++) {
+    const wIdx = Math.floor(((w + 0.5) / waypointCount) * sampleCount) % sampleCount;
+    const s = samples[wIdx];
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.72,
+    });
+    const ringMesh = new THREE.Mesh(wpRingGeo, ringMat);
+    ringMesh.position.copy(s.position).add(new THREE.Vector3(0, 0.4, 0));
+    ringMesh.rotation.y = Math.atan2(s.tangent.x, s.tangent.z);
+    ringMesh.visible = false;
+    group.add(ringMesh);
+    waypoints.push({
+      id: `wp_${w}`,
+      name: `Route Point ${w + 1}`,
+      sampleIdx: wIdx,
+      position: s.position.clone(),
+      ringMesh,
+      ringMat,
+    });
   }
+
+  const setActiveWaypoint = (activeIndex: number | null) => {
+    waypoints.forEach((wp, idx) => {
+      if (activeIndex === null) {
+        wp.ringMesh.visible = false;
+      } else {
+        wp.ringMesh.visible = idx === activeIndex;
+        wp.ringMat.color.setHex(0xf59e0b);
+      }
+    });
+  };
 
   const outline = samples
     .filter((_, idx) => idx % 3 === 0)
     .map((s) => ({ x: s.position.x, z: s.position.z }));
 
-  // Smooth interpolated track sampling (eliminates discrete elevation stair-stepping!)
-  const sampleHeightAt = (x: number, z: number, hintIdx?: number): TrackHeightSample => {
-    let bestIdx = 0;
-    let bestD2 = Infinity;
+  // Multi-road smooth surface sampling across main loop, branch roads, and roundabout plaza
+  const sampleHeightAt = (
+    x: number,
+    z: number,
+    hintIdx?: number,
+    hintRoadId?: string
+  ): TrackHeightSample => {
+    return roadNetwork.sampleBestRoadHeight(x, z, samples, spec.roadWidth, hintIdx, hintRoadId);
+  };
 
-    if (hintIdx !== undefined) {
-      for (let offset = -20; offset <= 20; offset++) {
-        const idx = (hintIdx + offset + sampleCount) % sampleCount;
-        const p = samples[idx].position;
-        const d2 = (x - p.x) * (x - p.x) + (z - p.z) * (z - p.z);
-        if (d2 < bestD2) {
-          bestD2 = d2;
-          bestIdx = idx;
-        }
-      }
-    }
+  const getRoadSamples = (roadId: string): TrackSample[] => {
+    if (roadId === 'main') return samples;
+    const rb = roadNetwork.roundabouts.find((r) => r.id === roadId);
+    if (rb) return rb.samples;
+    const br = roadNetwork.roads.find((r) => r.id === roadId);
+    return br ? br.samples : samples;
+  };
 
-    if (bestD2 > 480) {
-      for (let i = 0; i < sampleCount; i++) {
-        const p = samples[i].position;
-        const d2 = (x - p.x) * (x - p.x) + (z - p.z) * (z - p.z);
-        if (d2 < bestD2) {
-          bestD2 = d2;
-          bestIdx = i;
-        }
-      }
-    }
-
-    // Project onto adjacent segments (prev -> cur, cur -> next) for continuous Y & slope
-    const prevIdx = (bestIdx - 1 + sampleCount) % sampleCount;
-    const nextIdx = (bestIdx + 1) % sampleCount;
-    const curS = samples[bestIdx];
-    const prevS = samples[prevIdx];
-    const nextS = samples[nextIdx];
-
-    const projectSeg = (a: TrackSample, b: TrackSample) => {
-      const abx = b.position.x - a.position.x;
-      const abz = b.position.z - a.position.z;
-      const len2 = abx * abx + abz * abz;
-      if (len2 < 1e-5) return { t: 0, d2: bestD2 };
-      const t = THREE.MathUtils.clamp(((x - a.position.x) * abx + (z - a.position.z) * abz) / len2, 0, 1);
-      const px = a.position.x + abx * t;
-      const pz = a.position.z + abz * t;
-      const d2 = (x - px) * (x - px) + (z - pz) * (z - pz);
-      return { t, d2 };
-    };
-
-    const segPrev = projectSeg(prevS, curS);
-    const segNext = projectSeg(curS, nextS);
-
-    let y = curS.position.y;
-    let slopeY = curS.tangent.y;
-    let tangentX = curS.tangent.x;
-    let tangentZ = curS.tangent.z;
-    let dist2 = bestD2;
-
-    if (segPrev.d2 <= segNext.d2) {
-      y = THREE.MathUtils.lerp(prevS.position.y, curS.position.y, segPrev.t);
-      slopeY = THREE.MathUtils.lerp(prevS.tangent.y, curS.tangent.y, segPrev.t);
-      tangentX = THREE.MathUtils.lerp(prevS.tangent.x, curS.tangent.x, segPrev.t);
-      tangentZ = THREE.MathUtils.lerp(prevS.tangent.z, curS.tangent.z, segPrev.t);
-      dist2 = segPrev.d2;
-    } else {
-      y = THREE.MathUtils.lerp(curS.position.y, nextS.position.y, segNext.t);
-      slopeY = THREE.MathUtils.lerp(curS.tangent.y, nextS.tangent.y, segNext.t);
-      tangentX = THREE.MathUtils.lerp(curS.tangent.x, nextS.tangent.x, segNext.t);
-      tangentZ = THREE.MathUtils.lerp(curS.tangent.z, nextS.tangent.z, segNext.t);
-      dist2 = segNext.d2;
-    }
-
-    return {
-      y,
-      slopeY,
-      tangentX,
-      tangentZ,
-      nearestIdx: bestIdx,
-      distToCenter: Math.sqrt(dist2),
-    };
+  const getRoadWidth = (roadId: string): number => {
+    if (roadId === 'main') return spec.roadWidth;
+    const rb = roadNetwork.roundabouts.find((r) => r.id === roadId);
+    if (rb) return rb.roadWidth;
+    const br = roadNetwork.roads.find((r) => r.id === roadId);
+    return br ? br.roadWidth : spec.roadWidth;
   };
 
   return {
@@ -771,16 +1082,31 @@ export function buildProceduralTrack(
     samples,
     totalLength,
     roadWidth: spec.roadWidth,
-    checkpointIndices,
+    roads: roadNetwork.roads,
+    roundabouts: roadNetwork.roundabouts,
+    junctions: roadNetwork.junctions,
+    connections: roadNetwork.connections,
+    leftJunctionSegments: roadNetwork.leftJunctionSegments,
+    rightJunctionSegments: roadNetwork.rightJunctionSegments,
+    parkingBays,
+    bayMouthSegments,
+    explorationZones,
+    waypoints,
     outline,
+    secondaryOutlines: roadNetwork.secondaryOutlines,
+    roundaboutOutlines: roadNetwork.roundaboutOutlines,
     bounds: {
-      minX: minX - 40,
-      maxX: maxX + 40,
-      minZ: minZ - 40,
-      maxZ: maxZ + 40,
+      minX: minX - 75,
+      maxX: maxX + 75,
+      minZ: minZ - 75,
+      maxZ: maxZ + 75,
     },
     sampleHeightAt,
-    setStartLights,
+    getRoadSamples,
+    getRoadWidth,
+    getNearestJunctionAhead: roadNetwork.getNearestJunctionAhead,
+    setTargetBay,
+    setActiveWaypoint,
     updateScenery,
     dispose: () => {
       disposeObjectTree(group);
@@ -794,7 +1120,8 @@ function buildRiverSystem(
   samples: TrackSample[],
   renderer: THREE.WebGLRenderer,
   quality: 'high' | 'medium' | 'low',
-  roadClearRadius: number
+  roadClearRadius: number,
+  roadNetwork: BuiltRoadNetwork
 ): (elapsed: number) => void {
   const segCount = 140;
   const riverVerts: number[] = [];
@@ -854,6 +1181,7 @@ function buildRiverSystem(
       const bx = pos.x + right.x * side * offset + (Math.random() - 0.5) * 3;
       const bz = pos.z + right.z * side * offset + (Math.random() - 0.5) * 3;
       if (!isClearOfRoad(bx, bz, samples, roadClearRadius + 2)) continue;
+      if (!roadNetwork.isClearOfNetwork(bx, bz, 6)) continue;
       boulderSpots.push({
         x: bx,
         y: river.waterY - 0.15,
@@ -1236,14 +1564,22 @@ function buildInstancedScenery(
   renderer: THREE.WebGLRenderer,
   quality: 'high' | 'medium' | 'low',
   clearRadius: number,
-  corridorWidth: number
+  corridorWidth: number,
+  parkingBays: BuiltParkingBay[],
+  baySampleSet: Set<number>,
+  roadNetwork: BuiltRoadNetwork
 ): { updateScenery?: (elapsed: number) => void } {
   const dummy = new THREE.Object3D();
   const propFactor = quality === 'high' ? 1.0 : quality === 'medium' ? 0.72 : 0.5;
-  const placedZones: Array<{ x: number; z: number; r: number }> = [];
+  const placedZones: Array<{ x: number; z: number; r: number }> = parkingBays.map((b) => ({
+    x: b.center.x,
+    z: b.center.z,
+    r: 16,
+  }));
 
   const isSpotClear = (x: number, z: number, radius: number, roadClear: number): boolean => {
     if (!isClearOfRoad(x, z, samples, roadClear + radius * 0.4)) return false;
+    if (!roadNetwork.isClearOfNetwork(x, z, radius + 2.0)) return false;
     if (river && distanceToRiver(x, z, river) < river.halfWidth + radius + 5.5) return false;
     for (let i = 0; i < placedZones.length; i++) {
       const pz = placedZones[i];
@@ -1256,7 +1592,7 @@ function buildInstancedScenery(
   };
 
   const getGroundY = (x: number, z: number): number | null => {
-    const { y, riverDist } = sampleTerrainHeight(x, z, samples, corridorWidth, spec, river);
+    const { y, riverDist } = sampleTerrainHeight(x, z, samples, corridorWidth, spec, river, undefined, roadNetwork);
     if (spec.id === 'coastal_highway' && y < -1.1) return null;
     if (river && riverDist < river.halfWidth + 7.5) return null;
     return y;
@@ -1345,7 +1681,7 @@ function buildInstancedScenery(
     group.add(posts, boards);
   }
 
-  // Roadside Light Poles (City, Neon, Coastal, Harbor Bridges)
+  // Roadside Light Poles (City, Neon, Coastal & Harbor Bridges) - skip right-side bay mouths
   if (
     spec.id === 'modern_city' ||
     spec.id === 'neon_night' ||
@@ -1357,7 +1693,10 @@ function buildInstancedScenery(
     for (let i = 0; i < samples.length; i += step) {
       const s = samples[i];
       const side = (i / step) % 2 === 0 ? 1 : -1;
+      if (side === 1 && baySampleSet.has(i)) continue;
+      if (roadNetwork.junctionSampleSet.has(i)) continue;
       const p = s.position.clone().addScaledVector(s.right, side * (spec.roadWidth / 2 + 2.6));
+      if (!roadNetwork.isClearOfNetwork(p.x, p.z, 2.5)) continue;
       const rotY = Math.atan2(s.tangent.x, s.tangent.z);
       polePositions.push({ pos: p, rotY });
     }
@@ -1858,7 +2197,9 @@ function buildInstancedScenery(
   }
 
   // Small 2-3 story commercial/civic buildings (all tracks, denser in urban/coastal)
-  const smallBldgCount = Math.round((spec.id === 'modern_city' || spec.id === 'neon_night' ? 22 : 10) * propFactor);
+  const smallBldgCount = Math.round(
+    (spec.id === 'modern_city' || spec.id === 'neon_night' ? 22 : 10) * propFactor
+  );
   if (smallBldgCount > 0) {
     const sbGeo = new THREE.BoxGeometry(1, 1, 1);
     sbGeo.translate(0, 0.5, 0);
@@ -2176,7 +2517,8 @@ function buildInstancedScenery(
     spec.id === 'snow_alpine'
   ) {
     const treeCount = Math.round(
-      (spec.id === 'forest_racing' ? 200 : spec.id === 'river_canyon' ? 160 : 130) * propFactor
+      (spec.id === 'forest_racing' ? 200 : spec.id === 'river_canyon' ? 160 : 130) *
+        propFactor
     );
     const trunkGeo = new THREE.CylinderGeometry(0.26, 0.42, 3.2, 7);
     trunkGeo.translate(0, 1.6, 0);
@@ -2365,24 +2707,26 @@ function buildInstancedScenery(
     }
   }
 
-  // 7. Trackside Spectator Clusters + Animated 3D Human Characters (skip elevated bridges!)
-  const spectatorGroups = Math.round(10 * propFactor);
-  for (let g = 0; g < spectatorGroups; g++) {
-    const sampleIdx = Math.floor((g / spectatorGroups) * samples.length);
+  // 7. Roadside Pedestrians & Town Walkers (skip elevated bridges & parking bays!)
+  const pedestrianGroups = Math.round(10 * propFactor);
+  for (let g = 0; g < pedestrianGroups; g++) {
+    const sampleIdx = Math.floor((g / pedestrianGroups) * samples.length);
+    if (baySampleSet.has(sampleIdx) || roadNetwork.junctionSampleSet.has(sampleIdx)) continue;
     const s = samples[sampleIdx];
     if (s.position.y > 4.2) continue;
     if (river && distanceToRiver(s.position.x, s.position.z, river) < river.halfWidth + 16) continue;
     const side = g % 2 === 0 ? 1 : -1;
-    const baseDist = spec.roadWidth / 2 + 3.8;
+    const baseDist = spec.roadWidth / 2 + 4.0;
     const rotY = Math.atan2(-s.right.x * side, -s.right.z * side);
-    const fanCount = 4 + (g % 3);
-    for (let f = 0; f < fanCount; f++) {
-      const along = (f - fanCount * 0.5) * 1.45;
+    const walkerCount = 2 + (g % 3);
+    for (let f = 0; f < walkerCount; f++) {
+      const along = (f - walkerCount * 0.5) * 1.65;
       const depth = baseDist + (f % 2) * 1.1;
       const fx = s.position.x + s.right.x * side * depth + s.tangent.x * along;
       const fz = s.position.z + s.right.z * side * depth + s.tangent.z * along;
+      if (!roadNetwork.isClearOfNetwork(fx, fz, 2.0)) continue;
       const fy = s.position.y - 0.12;
-      pushHuman(fx, fy, fz, rotY + (Math.random() - 0.5) * 0.3, true);
+      pushHuman(fx, fy, fz, rotY + (Math.random() - 0.5) * 0.4, false);
     }
   }
 

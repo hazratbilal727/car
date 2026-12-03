@@ -3,9 +3,14 @@ import { TRACK_SPECS } from '../../data/tracks';
 import { useGameStore } from '../../store/gameStore';
 import { usePlayerStore } from '../../store/playerStore';
 import { soundEngine } from '../../systems/audio/SoundEngine';
-import { formatRaceTime } from '../../utils/format';
 
-function TrackPreviewSvg({ points, accent }: { points: Array<[number, number, number]>; accent: string }) {
+function RoadNetworkSvg({
+  points,
+  accent,
+}: {
+  points: Array<[number, number, number]>;
+  accent: string;
+}) {
   const xs = points.map((p) => p[0]);
   const zs = points.map((p) => p[2]);
   const minX = Math.min(...xs);
@@ -37,7 +42,7 @@ function TrackPreviewSvg({ points, accent }: { points: Array<[number, number, nu
 
 export function TrackSelection() {
   const setScreen = useGameStore((s) => s.setScreen);
-  const startRace = useGameStore((s) => s.startRace);
+  const startDrive = useGameStore((s) => s.startDrive);
   const activeMode = useGameStore((s) => s.activeMode);
 
   const coins = usePlayerStore((s) => s.coins);
@@ -45,7 +50,6 @@ export function TrackSelection() {
   const selectedCarId = usePlayerStore((s) => s.selectedCarId);
   const selectedTrackId = usePlayerStore((s) => s.selectedTrackId);
   const unlockedTracks = usePlayerStore((s) => s.unlockedTracks);
-  const bestLapTimes = usePlayerStore((s) => s.bestLapTimes);
   const selectTrack = usePlayerStore((s) => s.selectTrack);
   const buyTrack = usePlayerStore((s) => s.buyTrack);
 
@@ -65,8 +69,10 @@ export function TrackSelection() {
               <span>Back</span>
             </button>
             <div>
-              <h1 className="font-display text-2xl font-bold text-white">Select Circuit</h1>
-              <p className="text-xs text-slate-400">{TRACK_SPECS.length} procedurally generated racing environments</p>
+              <h1 className="font-display text-2xl font-bold text-white">Select Environment</h1>
+              <p className="text-xs text-slate-400">
+                {TRACK_SPECS.length} procedurally generated open-road driving worlds
+              </p>
             </div>
           </div>
 
@@ -80,7 +86,6 @@ export function TrackSelection() {
           {TRACK_SPECS.map((t) => {
             const unlocked = unlockedTracks.includes(t.id);
             const selected = selectedTrackId === t.id;
-            const bestLap = bestLapTimes[t.id];
 
             return (
               <div
@@ -92,11 +97,11 @@ export function TrackSelection() {
                 }`}
               >
                 <div className="flex flex-col gap-3">
-                  <TrackPreviewSvg points={t.controlPoints} accent={t.accentColor} />
+                  <RoadNetworkSvg points={t.controlPoints} accent={t.accentColor} />
 
                   <div>
                     <div className="text-xs text-slate-400">
-                      {t.region} · {t.difficulty} · {(t.lengthMeters / 1000).toFixed(2)} km
+                      {t.region} · {t.roadType} · {(t.lengthMeters / 1000).toFixed(2)} km
                     </div>
                     <h2 className="font-display text-xl font-bold text-white mt-0.5">{t.name}</h2>
                     <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">{t.description}</p>
@@ -105,9 +110,9 @@ export function TrackSelection() {
 
                 <div className="flex flex-col gap-3 pt-2 border-t border-white/10">
                   <div className="flex items-center justify-between text-xs">
-                    <span className="text-slate-400">Best Lap</span>
-                    <span className="font-mono-num font-bold text-sky-300">
-                      {formatRaceTime(bestLap)}
+                    <span className="text-slate-400">Road Features</span>
+                    <span className="font-mono-num font-semibold text-sky-300">
+                      4 Parking Bays · 4 Landmarks
                     </span>
                   </div>
 
@@ -131,12 +136,12 @@ export function TrackSelection() {
                         onClick={() => {
                           soundEngine.playUiClick(780);
                           selectTrack(t.id);
-                          startRace(t.id, selectedCarId, activeMode);
+                          startDrive(t.id, selectedCarId, activeMode);
                         }}
                         className="px-4 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-xs flex items-center gap-1.5 cursor-pointer"
                       >
                         <Play className="w-3.5 h-3.5 fill-current" />
-                        <span>RACE</span>
+                        <span>DRIVE</span>
                       </button>
                     </div>
                   ) : (

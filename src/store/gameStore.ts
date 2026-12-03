@@ -1,80 +1,94 @@
 import { create } from 'zustand';
-import { DifficultyId, GameModeId, RaceResultPayload, RaceTelemetry, ScreenId, TrackThemeId } from '../types/game';
+import {
+  DriveResultPayload,
+  DriveTelemetry,
+  DrivingModeId,
+  ScreenId,
+  TrackThemeId,
+  TrafficDensityId,
+} from '../types/game';
 
-export type RacePhase = 'countdown' | 'active' | 'paused' | 'finished';
+export type DrivePhase = 'active' | 'paused' | 'finished';
 
 export interface GameStore {
   screen: ScreenId;
-  activeMode: GameModeId;
-  difficulty: DifficultyId;
-  raceTrackId: TrackThemeId;
-  raceCarId: string;
-  racePhase: RacePhase;
-  pausedFromPhase: 'countdown' | 'active';
-  raceSessionId: number;
+  activeMode: DrivingModeId;
+  trafficDensity: TrafficDensityId;
+  activeTrackId: TrackThemeId;
+  activeCarId: string;
+  drivePhase: DrivePhase;
+  driveSessionId: number;
   resetRequestCount: number;
-  lastResult: RaceResultPayload | null;
+  lastResult: DriveResultPayload | null;
   lastRewardMeta: {
     leveledUp: boolean;
     newLevel: number;
     newlyUnlockedAchievements: string[];
   } | null;
-  telemetry: RaceTelemetry;
+  telemetry: DriveTelemetry;
 
   setScreen: (screen: ScreenId) => void;
-  setActiveMode: (mode: GameModeId) => void;
-  setDifficulty: (difficulty: DifficultyId) => void;
-  startRace: (trackId: TrackThemeId, carId: string, mode?: GameModeId) => void;
-  restartRace: () => void;
-  setRacePhase: (phase: RacePhase) => void;
-  pauseRace: () => void;
-  resumeRace: () => void;
+  setActiveMode: (mode: DrivingModeId) => void;
+  setTrafficDensity: (density: TrafficDensityId) => void;
+  startDrive: (trackId: TrackThemeId, carId: string, mode?: DrivingModeId) => void;
+  restartDrive: () => void;
+  setDrivePhase: (phase: DrivePhase) => void;
+  pauseDrive: () => void;
+  resumeDrive: () => void;
   requestVehicleReset: () => void;
-  setTelemetry: (telemetry: RaceTelemetry) => void;
-  finishRace: (
-    result: RaceResultPayload,
+  setTelemetry: (telemetry: DriveTelemetry) => void;
+  finishDrive: (
+    result: DriveResultPayload,
     rewardMeta: { leveledUp: boolean; newLevel: number; newlyUnlockedAchievements: string[] }
   ) => void;
 }
 
-const EMPTY_TELEMETRY: RaceTelemetry = {
+const EMPTY_TELEMETRY: DriveTelemetry = {
   speedKmh: 0,
-  rpm: 900,
-  maxRpm: 8000,
-  gear: 1,
+  rpm: 850,
+  maxRpm: 8200,
+  gear: 0,
   nitro: 100,
   isNitroActive: false,
   isDrifting: false,
-  driftScore: 0,
-  currentDriftPoints: 0,
-  driftMultiplier: 1,
-  lap: 1,
-  totalLaps: 3,
-  checkpoint: 0,
-  totalCheckpoints: 12,
-  position: 1,
-  totalRacers: 4,
+  isBraking: false,
+  handbrakeActive: false,
+  headlightsOn: false,
+  turnSignal: 'off',
+  hornActive: false,
   elapsedMs: 0,
-  currentLapMs: 0,
-  bestLapMs: null,
-  progressPct: 0,
-  countdownValue: 3,
+  distanceKm: 0,
+  topSpeedKmh: 0,
+  wrongLane: false,
   damagePct: 0,
-  wrongWay: false,
-  minimapRacers: [],
-  trackOutline: [],
+  currentRoadName: 'Main Ring Highway',
+  upcomingJunction: null,
+  activeObjective: 'Explore roads, obey traffic, and pull into parking bays',
+  nextTargetDistM: null,
+  notification: null,
+  parkingStatus: null,
+  parksCompleted: 0,
+  totalParkBays: 4,
+  discoveredZonesCount: 0,
+  totalZonesCount: 4,
+  waypointsCompleted: 0,
+  totalWaypoints: 8,
+  minimapVehicles: [],
+  minimapPOIs: [],
+  roadOutline: [],
+  secondaryRoadOutlines: [],
+  roundaboutOutlines: [],
   bounds: { minX: -100, maxX: 100, minZ: -100, maxZ: 100 },
 };
 
 export const useGameStore = create<GameStore>((set, get) => ({
   screen: 'loading',
-  activeMode: 'quick_race',
-  difficulty: 'normal',
-  raceTrackId: 'modern_city',
-  raceCarId: 'apex_gt',
-  racePhase: 'countdown',
-  pausedFromPhase: 'countdown',
-  raceSessionId: 1,
+  activeMode: 'free_roam',
+  trafficDensity: 'normal',
+  activeTrackId: 'modern_city',
+  activeCarId: 'apex_gt',
+  drivePhase: 'active',
+  driveSessionId: 1,
   resetRequestCount: 0,
   lastResult: null,
   lastRewardMeta: null,
@@ -82,18 +96,17 @@ export const useGameStore = create<GameStore>((set, get) => ({
 
   setScreen: (screen) => set({ screen }),
   setActiveMode: (activeMode) => set({ activeMode }),
-  setDifficulty: (difficulty) => set({ difficulty }),
+  setTrafficDensity: (trafficDensity) => set({ trafficDensity }),
 
-  startRace: (trackId, carId, mode) => {
+  startDrive: (trackId, carId, mode) => {
     const nextMode = mode ?? get().activeMode;
     set({
-      screen: 'racing',
+      screen: 'driving',
       activeMode: nextMode,
-      raceTrackId: trackId,
-      raceCarId: carId,
-      racePhase: 'countdown',
-      pausedFromPhase: 'countdown',
-      raceSessionId: get().raceSessionId + 1,
+      activeTrackId: trackId,
+      activeCarId: carId,
+      drivePhase: 'active',
+      driveSessionId: get().driveSessionId + 1,
       resetRequestCount: 0,
       lastResult: null,
       lastRewardMeta: null,
@@ -101,11 +114,10 @@ export const useGameStore = create<GameStore>((set, get) => ({
     });
   },
 
-  restartRace: () => {
+  restartDrive: () => {
     set((state) => ({
-      racePhase: 'countdown',
-      pausedFromPhase: 'countdown',
-      raceSessionId: state.raceSessionId + 1,
+      drivePhase: 'active',
+      driveSessionId: state.driveSessionId + 1,
       resetRequestCount: 0,
       lastResult: null,
       lastRewardMeta: null,
@@ -113,19 +125,17 @@ export const useGameStore = create<GameStore>((set, get) => ({
     }));
   },
 
-  setRacePhase: (racePhase) => set({ racePhase }),
+  setDrivePhase: (drivePhase) => set({ drivePhase }),
 
-  pauseRace: () => {
-    const cur = get().racePhase;
-    if (cur === 'countdown' || cur === 'active') {
-      set({ racePhase: 'paused', pausedFromPhase: cur });
+  pauseDrive: () => {
+    if (get().drivePhase === 'active') {
+      set({ drivePhase: 'paused' });
     }
   },
 
-  resumeRace: () => {
-    const state = get();
-    if (state.racePhase === 'paused') {
-      set({ racePhase: state.pausedFromPhase });
+  resumeDrive: () => {
+    if (get().drivePhase === 'paused') {
+      set({ drivePhase: 'active' });
     }
   },
 
@@ -135,9 +145,9 @@ export const useGameStore = create<GameStore>((set, get) => ({
 
   setTelemetry: (telemetry) => set({ telemetry }),
 
-  finishRace: (lastResult, lastRewardMeta) =>
+  finishDrive: (lastResult, lastRewardMeta) =>
     set({
-      racePhase: 'finished',
+      drivePhase: 'finished',
       lastResult,
       lastRewardMeta,
     }),

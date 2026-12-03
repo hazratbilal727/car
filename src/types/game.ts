@@ -2,26 +2,22 @@ export type ScreenId =
   | 'loading'
   | 'menu'
   | 'garage'
-  | 'tracks'
-  | 'missions'
-  | 'leaderboard'
-  | 'settings'
-  | 'profile'
-  | 'racing';
+  | 'worlds'
+  | 'driving';
 
-export type GameModeId =
-  | 'quick_race'
-  | 'time_trial'
-  | 'circuit_race'
-  | 'free_drive'
-  | 'ai_competition'
-  | 'drift_challenge';
+export type DrivingModeId =
+  | 'free_roam'
+  | 'parking_challenge'
+  | 'traffic_cruise'
+  | 'driving_challenges';
 
-export type DifficultyId = 'easy' | 'normal' | 'pro';
+export type TrafficDensityId = 'light' | 'normal' | 'dense';
 
-export type CameraMode = 'chase' | 'far' | 'hood' | 'cockpit';
+export type CameraMode = 'chase' | 'far' | 'hood' | 'cockpit' | 'top';
 
 export type QualityLevel = 'auto' | 'high' | 'medium' | 'low';
+
+export type TurnSignalState = 'off' | 'left' | 'right' | 'hazard';
 
 export type CarChassisStyle =
   | 'supercar'
@@ -70,7 +66,6 @@ export interface CarSpec {
   defaultColor: string;
   defaultRimStyle: RimStyle;
   defaultSpoiler: SpoilerStyle;
-  // Base performance stats (0 - 100 normalized for UI, mapped to physics constants)
   baseStats: {
     topSpeed: number;
     acceleration: number;
@@ -107,9 +102,8 @@ export interface TrackSpec {
   name: string;
   region: string;
   description: string;
-  difficulty: 'Beginner' | 'Intermediate' | 'Technical' | 'Expert';
+  roadType: 'Urban Avenue' | 'Scenic Highway' | 'Mountain Pass' | 'Expressway';
   lengthMeters: number;
-  defaultLaps: number;
   roadWidth: number;
   price: number;
   unlockLevel: number;
@@ -123,20 +117,15 @@ export interface TrackSpec {
   curbColorA: string;
   curbColorB: string;
   accentColor: string;
-  benchmarkLapMs: number;
   controlPoints: Array<[number, number, number]>;
 }
 
-export interface GameModeSpec {
-  id: GameModeId;
+export interface DrivingModeSpec {
+  id: DrivingModeId;
   name: string;
   subtitle: string;
   description: string;
-  laps: number;
-  aiCount: number;
-  hasTimer: boolean;
-  isDriftMode: boolean;
-  durationSec?: number;
+  trafficScale: number;
   rewardMultiplier: number;
 }
 
@@ -144,7 +133,7 @@ export interface MissionDef {
   id: string;
   title: string;
   description: string;
-  type: 'races' | 'wins' | 'drift_points' | 'distance_km' | 'top_speed';
+  type: 'drives' | 'parks' | 'landmarks' | 'distance_km' | 'top_speed' | 'waypoints';
   target: number;
   rewardCoins: number;
   rewardXp: number;
@@ -156,69 +145,83 @@ export interface AchievementDef {
   description: string;
   rewardCoins: number;
   rewardXp: number;
-  metric: 'wins' | 'races' | 'cars_unlocked' | 'tracks_unlocked' | 'drift_single' | 'level' | 'top_speed';
+  metric: 'drives' | 'parks' | 'landmarks' | 'cars_unlocked' | 'worlds_unlocked' | 'distance_km' | 'top_speed';
   target: number;
 }
 
-export interface LeaderboardEntry {
-  id: string;
-  driverName: string;
-  carName: string;
-  timeMs: number;
-  isPlayer: boolean;
-  date: string;
+export interface ParkingTelemetry {
+  bayName: string;
+  distanceM: number;
+  alignmentPct: number;
+  speedOk: boolean;
+  insideBay: boolean;
+  holdProgress: number; // 0..1
 }
 
-export interface RaceTelemetry {
+export interface DriveTelemetry {
   speedKmh: number;
   rpm: number;
   maxRpm: number;
   gear: number; // -1 = R, 0 = N, 1..6
-  nitro: number; // 0..100
+  nitro: number; // 0..100 (turbo boost reserve)
   isNitroActive: boolean;
   isDrifting: boolean;
-  driftScore: number;
-  currentDriftPoints: number;
-  driftMultiplier: number;
-  lap: number;
-  totalLaps: number;
-  checkpoint: number;
-  totalCheckpoints: number;
-  position: number;
-  totalRacers: number;
+  isBraking: boolean;
+  handbrakeActive: boolean;
+  headlightsOn: boolean;
+  turnSignal: TurnSignalState;
+  hornActive: boolean;
   elapsedMs: number;
-  currentLapMs: number;
-  bestLapMs: number | null;
-  progressPct: number;
-  countdownValue: number; // 3, 2, 1, 0 (GO), -1 (active)
+  distanceKm: number;
+  topSpeedKmh: number;
+  wrongLane: boolean;
   damagePct: number;
-  wrongWay: boolean;
-  minimapRacers: Array<{
+  currentRoadName: string;
+  upcomingJunction: string | null;
+  activeObjective: string;
+  nextTargetDistM: number | null;
+  notification: string | null;
+  parkingStatus: ParkingTelemetry | null;
+  parksCompleted: number;
+  totalParkBays: number;
+  discoveredZonesCount: number;
+  totalZonesCount: number;
+  waypointsCompleted: number;
+  totalWaypoints: number;
+  minimapVehicles: Array<{
     x: number;
     z: number;
     heading: number;
     isPlayer: boolean;
+    isOncoming?: boolean;
     color: string;
   }>;
-  trackOutline: Array<{ x: number; z: number }>;
+  minimapPOIs: Array<{
+    x: number;
+    z: number;
+    label: string;
+    type: 'parking' | 'landmark' | 'waypoint';
+    completed: boolean;
+    active: boolean;
+  }>;
+  roadOutline: Array<{ x: number; z: number }>;
+  secondaryRoadOutlines: Array<Array<{ x: number; z: number }>>;
+  roundaboutOutlines: Array<{ x: number; z: number; radius: number }>;
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
 }
 
-export interface RaceResultPayload {
-  mode: GameModeId;
+export interface DriveResultPayload {
+  mode: DrivingModeId;
   trackId: TrackThemeId;
   carId: string;
-  position: number;
-  totalRacers: number;
   totalTimeMs: number;
-  bestLapMs: number | null;
-  lapTimesMs: number[];
-  driftScore: number;
-  topSpeedKmh: number;
   distanceKm: number;
+  topSpeedKmh: number;
+  parksCompleted: number;
+  zonesDiscovered: number;
+  waypointsCompleted: number;
+  cleanDrivingPct: number;
   coinsEarned: number;
   xpEarned: number;
-  isNewBestLap: boolean;
-  isNewBestDrift: boolean;
   completed: boolean;
 }

@@ -28,6 +28,12 @@ class ProceduralSoundEngine {
   private windFilter: BiquadFilterNode | null = null;
   private windGain: GainNode | null = null;
 
+  // Car horn dual-tone continuous nodes
+  private hornOsc1: OscillatorNode | null = null;
+  private hornOsc2: OscillatorNode | null = null;
+  private hornGain: GainNode | null = null;
+  private hornActive = false;
+
   private noiseBuffer: AudioBuffer | null = null;
   private engineRunning = false;
   private musicTimer: number | null = null;
@@ -255,6 +261,61 @@ class ProceduralSoundEngine {
     this.screechSource = null;
     this.nitroSource = null;
     this.windSource = null;
+    this.setHorn(false);
+  }
+
+  public setHorn(active: boolean) {
+    if (active === this.hornActive) return;
+    this.hornActive = active;
+    if (!active) {
+      if (this.ctx && this.hornGain) {
+        const now = this.ctx.currentTime;
+        this.hornGain.gain.setTargetAtTime(0, now, 0.02);
+      }
+      return;
+    }
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+    if (!this.hornGain || !this.hornOsc1 || !this.hornOsc2) {
+      this.hornOsc1 = ctx.createOscillator();
+      this.hornOsc2 = ctx.createOscillator();
+      this.hornOsc1.type = 'sawtooth';
+      this.hornOsc2.type = 'sawtooth';
+      this.hornOsc1.frequency.setValueAtTime(392, now);
+      this.hornOsc2.frequency.setValueAtTime(494, now);
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(1400, now);
+
+      this.hornGain = ctx.createGain();
+      this.hornGain.gain.setValueAtTime(0, now);
+
+      this.hornOsc1.connect(filter);
+      this.hornOsc2.connect(filter);
+      filter.connect(this.hornGain);
+      this.hornGain.connect(this.sfxGain);
+      this.hornOsc1.start(now);
+      this.hornOsc2.start(now);
+    }
+    this.hornGain.gain.setTargetAtTime(0.16, now, 0.015);
+  }
+
+  public playBlinkerTick(on: boolean) {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(on ? 1180 : 890, now);
+    gain.gain.setValueAtTime(0.055, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.024);
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.028);
   }
 
   public playGearShift() {

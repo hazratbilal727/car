@@ -1,12 +1,11 @@
 import { useState } from 'react';
-import { Award, Check, Coins, Gift, RotateCcw, Trophy, User, X } from 'lucide-react';
+import { Award, Check, Coins, Gift, RotateCcw, User, X } from 'lucide-react';
 import { ACHIEVEMENTS, DAILY_REWARDS, MISSIONS, xpForLevel } from '../../data/progression';
-import { TRACK_SPECS } from '../../data/tracks';
+import { useGameStore } from '../../store/gameStore';
 import { usePlayerStore } from '../../store/playerStore';
 import { useSettingsStore } from '../../store/settingsStore';
 import { soundEngine } from '../../systems/audio/SoundEngine';
-import { QualityLevel, TrackThemeId } from '../../types/game';
-import { formatRaceTime } from '../../utils/format';
+import { QualityLevel, TrafficDensityId } from '../../types/game';
 
 interface ModalWrapperProps {
   title: string;
@@ -66,8 +65,8 @@ export function DailyRewardModal({ onClose }: { onClose: () => void }) {
                 isNext
                   ? 'bg-amber-500/15 border-amber-500'
                   : isCompleted
-                  ? 'bg-emerald-500/10 border-emerald-500/30'
-                  : 'bg-white/5 border-white/10'
+                    ? 'bg-emerald-500/10 border-emerald-500/30'
+                    : 'bg-white/5 border-white/10'
               }`}
             >
               <div className="flex items-center justify-between text-xs font-semibold">
@@ -119,8 +118,8 @@ export function MissionsModal({ onClose }: { onClose: () => void }) {
 
   return (
     <ModalWrapper
-      title="Missions & Achievements"
-      subtitle="Complete track challenges for bonus Coins and XP"
+      title="Driving Challenges & Achievements"
+      subtitle="Complete parking, exploration, and road milestones for bonus Coins and XP"
       onClose={onClose}
     >
       <div className="flex gap-2 mb-4">
@@ -130,7 +129,7 @@ export function MissionsModal({ onClose }: { onClose: () => void }) {
             tab === 'missions' ? 'bg-amber-500 text-slate-950' : 'bg-white/5 text-slate-300'
           }`}
         >
-          Active Missions
+          Active Challenges
         </button>
         <button
           onClick={() => setTab('achievements')}
@@ -174,8 +173,8 @@ export function MissionsModal({ onClose }: { onClose: () => void }) {
                     claimed
                       ? 'bg-emerald-500/15 text-emerald-300'
                       : ready
-                      ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
-                      : 'bg-slate-800 text-slate-400'
+                        ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
+                        : 'bg-slate-800 text-slate-400'
                   }`}
                 >
                   {claimed ? 'Claimed' : `+${m.rewardCoins} Coins`}
@@ -212,67 +211,13 @@ export function MissionsModal({ onClose }: { onClose: () => void }) {
   );
 }
 
-export function LeaderboardModal({ onClose }: { onClose: () => void }) {
-  const [trackId, setTrackId] = useState<TrackThemeId>('modern_city');
-  const leaderboards = usePlayerStore((s) => s.leaderboards);
-  const entries = leaderboards[trackId] ?? [];
-
-  return (
-    <ModalWrapper
-      title="Circuit Leaderboards"
-      subtitle="Fastest single-lap times across each racing venue"
-      onClose={onClose}
-    >
-      <div className="flex flex-wrap gap-1.5 mb-4">
-        {TRACK_SPECS.map((t) => (
-          <button
-            key={t.id}
-            onClick={() => {
-              soundEngine.playUiClick(650);
-              setTrackId(t.id);
-            }}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-              trackId === t.id ? 'bg-amber-500 text-slate-950' : 'bg-white/5 text-slate-300 hover:bg-white/10'
-            }`}
-          >
-            {t.name}
-          </button>
-        ))}
-      </div>
-
-      <div className="border border-white/10 rounded-lg overflow-hidden">
-        <table className="w-full text-left text-xs">
-          <thead className="bg-white/5 text-slate-400">
-            <tr>
-              <th className="py-2.5 px-4">Pos</th>
-              <th className="py-2.5 px-4">Driver</th>
-              <th className="py-2.5 px-4">Vehicle</th>
-              <th className="py-2.5 px-4 text-right">Best Lap</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-white/10">
-            {entries.map((e, idx) => (
-              <tr key={e.id} className={e.isPlayer ? 'bg-amber-500/10 text-amber-200' : 'text-slate-200'}>
-                <td className="py-2.5 px-4 font-mono-num font-bold">
-                  {idx === 0 ? <Trophy className="w-3.5 h-3.5 text-amber-400 inline" /> : `#${idx + 1}`}
-                </td>
-                <td className="py-2.5 px-4 font-semibold">{e.driverName}</td>
-                <td className="py-2.5 px-4 text-slate-400">{e.carName}</td>
-                <td className="py-2.5 px-4 text-right font-mono-num font-bold">{formatRaceTime(e.timeMs)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </ModalWrapper>
-  );
-}
-
 export function SettingsModal({ onClose }: { onClose: () => void }) {
   const settings = useSettingsStore();
+  const trafficDensity = useGameStore((s) => s.trafficDensity);
+  const setTrafficDensity = useGameStore((s) => s.setTrafficDensity);
 
   return (
-    <ModalWrapper title="Game Settings" subtitle="Graphics, audio, camera, and control preferences" onClose={onClose}>
+    <ModalWrapper title="Simulator Settings" subtitle="Graphics, traffic density, audio, and control preferences" onClose={onClose}>
       <div className="flex flex-col gap-5 text-sm">
         <div className="flex items-center justify-between gap-4">
           <div>
@@ -289,6 +234,26 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                 }`}
               >
                 {q}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <div className="font-semibold text-white">Traffic Density</div>
+            <div className="text-xs text-slate-400">Controls two-way road vehicle density</div>
+          </div>
+          <div className="flex gap-1 bg-slate-900 p-1 rounded-lg border border-white/10">
+            {(['light', 'normal', 'dense'] as TrafficDensityId[]).map((d) => (
+              <button
+                key={d}
+                onClick={() => setTrafficDensity(d)}
+                className={`px-3 py-1 rounded-md text-xs font-semibold capitalize cursor-pointer ${
+                  trafficDensity === d ? 'bg-amber-500 text-slate-950' : 'text-slate-300'
+                }`}
+              >
+                {d}
               </button>
             ))}
           </div>
@@ -317,7 +282,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         <div className="flex items-center justify-between gap-4">
           <div>
             <div className="font-semibold text-white">On-Screen Touch Controls</div>
-            <div className="text-xs text-slate-400">Virtual steering & pedals during races</div>
+            <div className="text-xs text-slate-400">Virtual steering & pedals while driving</div>
           </div>
           <div className="flex gap-1 bg-slate-900 p-1 rounded-lg border border-white/10">
             {(['auto', 'on', 'off'] as const).map((t) => (
@@ -376,7 +341,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
           </label>
 
           <label className="flex items-center justify-between gap-4 text-xs">
-            <span className="text-slate-300 w-32">Music</span>
+            <span className="text-slate-300 w-32">Ambience & Music</span>
             <input
               type="range"
               min={0}
@@ -400,7 +365,7 @@ export function ProfileModal({ onClose }: { onClose: () => void }) {
   const nextXp = xpForLevel(player.level);
 
   return (
-    <ModalWrapper title="Driver Profile & Career Stats" subtitle="Local save profile" onClose={onClose}>
+    <ModalWrapper title="Driver Profile & Logbook" subtitle="CAR SIMULATOR career records" onClose={onClose}>
       <div className="flex flex-col gap-5">
         <div className="flex flex-wrap items-center gap-4 bg-white/5 border border-white/10 rounded-lg p-4">
           <div className="w-12 h-12 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center">
@@ -443,20 +408,20 @@ export function ProfileModal({ onClose }: { onClose: () => void }) {
             </div>
           </div>
           <div className="bg-white/5 border border-white/10 rounded-lg p-3">
-            <div className="text-[11px] text-slate-400">Wins / Races</div>
-            <div className="font-mono-num text-lg font-bold text-white">
-              {player.stats.wins} / {player.stats.totalRaces}
+            <div className="text-[11px] text-slate-400">Bays Parked</div>
+            <div className="font-mono-num text-lg font-bold text-emerald-300">
+              {player.stats.parksCompleted}
+            </div>
+          </div>
+          <div className="bg-white/5 border border-white/10 rounded-lg p-3">
+            <div className="text-[11px] text-slate-400">Landmarks Found</div>
+            <div className="font-mono-num text-lg font-bold text-amber-300">
+              {player.stats.landmarksDiscovered}
             </div>
           </div>
           <div className="bg-white/5 border border-white/10 rounded-lg p-3">
             <div className="text-[11px] text-slate-400">Total Distance</div>
             <div className="font-mono-num text-lg font-bold text-white">{player.stats.totalDistanceKm} km</div>
-          </div>
-          <div className="bg-white/5 border border-white/10 rounded-lg p-3">
-            <div className="text-[11px] text-slate-400">Best Drift Run</div>
-            <div className="font-mono-num text-lg font-bold text-amber-300">
-              {player.stats.bestSingleDrift.toLocaleString()}
-            </div>
           </div>
           <div className="bg-white/5 border border-white/10 rounded-lg p-3">
             <div className="text-[11px] text-slate-400">Top Speed</div>
@@ -468,7 +433,7 @@ export function ProfileModal({ onClose }: { onClose: () => void }) {
           <button
             onClick={() => {
               player.resetProgress();
-              setNameInput('Apex Driver');
+              setNameInput('Driver');
               soundEngine.playUiClick(340);
             }}
             className="flex items-center gap-1.5 text-xs text-rose-400 hover:text-rose-300 cursor-pointer"
