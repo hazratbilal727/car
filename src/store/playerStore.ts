@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { CAR_SPECS } from '../data/cars';
 import { ACHIEVEMENTS, DAILY_REWARDS, DEFAULT_LEADERBOARDS, MISSIONS, xpForLevel } from '../data/progression';
+import { TRACK_SPECS } from '../data/tracks';
 import {
   CarCustomization,
   CarUpgrades,
@@ -72,7 +73,7 @@ const INITIAL_PROFILE: PlayerProfileState = {
   selectedCarId: 'apex_gt',
   selectedTrackId: 'modern_city',
   unlockedCars: ['apex_gt'],
-  unlockedTracks: ['modern_city', 'coastal_highway'],
+  unlockedTracks: ['modern_city', 'coastal_highway', 'river_canyon'],
   carConfigs: buildDefaultCarConfigs(),
   bestLapTimes: {},
   bestDriftScores: {},
@@ -106,9 +107,13 @@ function loadSavedProfile(): PlayerProfileState {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return INITIAL_PROFILE;
     const parsed = JSON.parse(raw) as Partial<PlayerProfileState>;
+    const freeTrackIds = TRACK_SPECS.filter((t) => t.price === 0).map((t) => t.id);
+    const freeCarIds = CAR_SPECS.filter((c) => c.price === 0).map((c) => c.id);
     return {
       ...INITIAL_PROFILE,
       ...parsed,
+      unlockedCars: Array.from(new Set([...(parsed.unlockedCars ?? INITIAL_PROFILE.unlockedCars), ...freeCarIds])),
+      unlockedTracks: Array.from(new Set([...(parsed.unlockedTracks ?? INITIAL_PROFILE.unlockedTracks), ...freeTrackIds])),
       carConfigs: {
         ...buildDefaultCarConfigs(),
         ...(parsed.carConfigs ?? {}),

@@ -357,6 +357,93 @@ export function createBuildingFacadeTexture(renderer: THREE.WebGLRenderer, isNig
   return tex;
 }
 
+export function createHotelFacadeTexture(renderer: THREE.WebGLRenderer, isNight: boolean): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = isNight ? '#1e2436' : '#e2dcd3';
+  ctx.fillRect(0, 0, 256, 512);
+
+  for (let y = 16; y < 496; y += 34) {
+    // Balcony ledge band
+    ctx.fillStyle = isNight ? '#2b334b' : '#cbd5e1';
+    ctx.fillRect(0, y + 18, 256, 6);
+    for (let x = 16; x < 240; x += 38) {
+      const lit = Math.random() > (isNight ? 0.28 : 0.45);
+      ctx.fillStyle = isNight
+        ? lit ? '#fde68a' : '#111827'
+        : lit ? '#60a5fa' : '#334155';
+      ctx.fillRect(x, y, 22, 18);
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  return tex;
+}
+
+export function createAwningTexture(renderer: THREE.WebGLRenderer): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d')!;
+  const stripeW = 16;
+  for (let x = 0; x < 128; x += stripeW) {
+    ctx.fillStyle = (x / stripeW) % 2 === 0 ? '#dc2626' : '#fef3c7';
+    ctx.fillRect(x, 0, stripeW, 64);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+  return tex;
+}
+
+export function createRiverWaterTexture(renderer: THREE.WebGLRenderer, tintHex = '#0284c7'): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = tintHex;
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Subtle flowing current streaks & highlights
+  for (let i = 0; i < 64; i++) {
+    const x = Math.random() * 256;
+    const y = Math.random() * 256;
+    const h = 24 + Math.random() * 54;
+    const w = 2 + Math.random() * 4;
+    ctx.fillStyle = i % 3 === 0 ? 'rgba(224, 242, 254, 0.22)' : 'rgba(14, 116, 144, 0.24)';
+    ctx.fillRect(x, y, w, h);
+    if (y + h > 256) ctx.fillRect(x, y - 256, w, h);
+  }
+
+  // Soft shoreline foam along U = 0 and U = 1 edges
+  const leftFoam = ctx.createLinearGradient(0, 0, 26, 0);
+  leftFoam.addColorStop(0, 'rgba(224, 242, 254, 0.42)');
+  leftFoam.addColorStop(1, 'rgba(224, 242, 254, 0)');
+  ctx.fillStyle = leftFoam;
+  ctx.fillRect(0, 0, 26, 256);
+
+  const rightFoam = ctx.createLinearGradient(230, 0, 256, 0);
+  rightFoam.addColorStop(0, 'rgba(224, 242, 254, 0)');
+  rightFoam.addColorStop(1, 'rgba(224, 242, 254, 0.42)');
+  ctx.fillStyle = rightFoam;
+  ctx.fillRect(230, 0, 26, 256);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  return tex;
+}
+
 let cachedContactShadowTex: THREE.CanvasTexture | null = null;
 export function getSharedContactShadowTexture(): THREE.CanvasTexture {
   if (cachedContactShadowTex) return cachedContactShadowTex;

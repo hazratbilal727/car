@@ -215,7 +215,7 @@ export function Garage({ previewCarId, onChangePreviewCar }: GarageProps) {
 
             {/* Tab Body */}
             {activeTab === 'cars' && (
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-2.5 max-h-44 overflow-y-auto racing-scroll pr-1">
                 {CAR_SPECS.map((c) => {
                   const owned = unlockedCars.includes(c.id);
                   const active = c.id === previewCarId;

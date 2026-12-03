@@ -66,7 +66,7 @@ export function TrackSelection() {
             </button>
             <div>
               <h1 className="font-display text-2xl font-bold text-white">Select Circuit</h1>
-              <p className="text-xs text-slate-400">Six procedurally generated racing environments</p>
+              <p className="text-xs text-slate-400">{TRACK_SPECS.length} procedurally generated racing environments</p>
             </div>
           </div>
 

@@ -1,6 +1,6 @@
 import { MutableRefObject, useEffect, useRef } from 'react';
 import * as THREE from 'three';
-import { getCarSpec, getGameModeSpec, PAINT_COLORS } from '../../data/cars';
+import { CAR_SPECS, getCarSpec, getGameModeSpec, PAINT_COLORS } from '../../data/cars';
 import { getTrackSpec } from '../../data/tracks';
 import { useGameStore } from '../../store/gameStore';
 import { usePlayerStore } from '../../store/playerStore';
@@ -193,6 +193,7 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
       const totalRacers = 1 + modeSpec.aiCount;
       const sampleCount = track.samples.length;
 
+      const aiPool = CAR_SPECS.filter((c) => c.id !== playerCarSpec.id);
       for (let i = 0; i < totalRacers; i++) {
         const isPlayer = i === 0;
         const gridSlot = totalRacers - 1 - i;
@@ -207,7 +208,7 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
 
         const carSpec = isPlayer
           ? playerCarSpec
-          : getCarSpec(['apex_gt', 'drift_s15', 'titan_muscle', 'cyber_ev', 'hyperion_lm', 'vortex_f1'][(i + 1) % 6]);
+          : aiPool[(i * 3) % aiPool.length];
 
         const cfg: CarCustomization = isPlayer
           ? playerCarCfg
@@ -720,12 +721,17 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
         playerRig.root.visible = camMode !== 'hood';
 
         if (camMode === 'hood') {
-          _camDesired.set(playerPos.x + _fwd.x * 0.65, playerPos.y + 1.16, playerPos.z + _fwd.z * 0.65);
-          _camTarget.set(playerPos.x + _fwd.x * 24, playerPos.y + 0.92 + playerRuntime.roadSlopePitch * 12, playerPos.z + _fwd.z * 24);
+          const hoodEyeY = Math.max(1.16, playerCarSpec.physics.dimensions.height * 0.72);
+          _camDesired.set(playerPos.x + _fwd.x * 0.72, playerPos.y + hoodEyeY, playerPos.z + _fwd.z * 0.72);
+          _camTarget.set(
+            playerPos.x + _fwd.x * 24,
+            playerPos.y + hoodEyeY - 0.22 + playerRuntime.roadSlopePitch * 12,
+            playerPos.z + _fwd.z * 24
+          );
           camera.position.copy(_camDesired);
           camera.lookAt(_camTarget);
         } else if (camMode === 'cockpit') {
-          const cowlHeight = Math.max(1.04, playerCarSpec.physics.dimensions.height * 0.92);
+          const cowlHeight = Math.max(1.04, playerCarSpec.physics.dimensions.height * 0.88);
           _camDesired.set(playerPos.x + _fwd.x * 0.32, playerPos.y + cowlHeight, playerPos.z + _fwd.z * 0.32);
           _camTarget.set(
             playerPos.x + _fwd.x * 24,
@@ -784,6 +790,7 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
           cameraShake *= Math.exp(-9.5 * dt);
         }
 
+        track.updateScenery?.(elapsed);
         renderer.render(scene, camera);
 
         // Throttled HUD telemetry update (~20 Hz)

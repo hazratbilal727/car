@@ -29,7 +29,12 @@ export type CarChassisStyle =
   | 'muscle'
   | 'endurance'
   | 'tuner'
-  | 'hyper_ev';
+  | 'hyper_ev'
+  | 'suv'
+  | 'pickup'
+  | 'rally'
+  | 'van'
+  | 'buggy';
 
 export type PaintFinish = 'metallic' | 'matte' | 'pearl' | 'carbon';
 
@@ -92,7 +97,10 @@ export type TrackThemeId =
   | 'desert_highway'
   | 'forest_racing'
   | 'coastal_highway'
-  | 'neon_night';
+  | 'neon_night'
+  | 'river_canyon'
+  | 'harbor_bridges'
+  | 'snow_alpine';
 
 export interface TrackSpec {
   id: TrackThemeId;

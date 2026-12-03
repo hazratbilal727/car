@@ -154,6 +154,21 @@ export const DEFAULT_LEADERBOARDS: Record<TrackThemeId, LeaderboardEntry[]> = {
     { id: 'npc_17', driverName: 'K. Takahashi', carName: 'Volt Hyper-EV', timeMs: 48900, isPlayer: false, date: 'Benchmark' },
     { id: 'npc_18', driverName: 'Y. Kuroda', carName: 'Kuro Drift Spec', timeMs: 52150, isPlayer: false, date: 'Benchmark' },
   ],
+  river_canyon: [
+    { id: 'npc_19', driverName: 'S. Loeb-R', carName: 'Stratos Rally WRC', timeMs: 46850, isPlayer: false, date: 'Benchmark' },
+    { id: 'npc_20', driverName: 'E. Koskinen', carName: 'Atlas Terra SUV', timeMs: 49400, isPlayer: false, date: 'Benchmark' },
+    { id: 'npc_21', driverName: 'D. Mercer', carName: 'Raptor Hauler 4x4', timeMs: 51900, isPlayer: false, date: 'Benchmark' },
+  ],
+  harbor_bridges: [
+    { id: 'npc_22', driverName: 'L. Moreau', carName: 'Volt Hyper-EV', timeMs: 47900, isPlayer: false, date: 'Benchmark' },
+    { id: 'npc_23', driverName: 'A. Vance', carName: 'Apex Transit GT', timeMs: 50800, isPlayer: false, date: 'Benchmark' },
+    { id: 'npc_24', driverName: 'M. Rossi', carName: 'Apex GT-R', timeMs: 53400, isPlayer: false, date: 'Benchmark' },
+  ],
+  snow_alpine: [
+    { id: 'npc_25', driverName: 'P. Keller', carName: 'Stratos Rally WRC', timeMs: 50400, isPlayer: false, date: 'Benchmark' },
+    { id: 'npc_26', driverName: 'E. Koskinen', carName: 'Sandstorm Raid X', timeMs: 53200, isPlayer: false, date: 'Benchmark' },
+    { id: 'npc_27', driverName: 'T. Nguyen', carName: 'Atlas Terra SUV', timeMs: 56100, isPlayer: false, date: 'Benchmark' },
+  ],
 };
 
 export function xpForLevel(level: number): number {
