@@ -1,0 +1,456 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { QualityLevel } from '../../types/game';
+
+export function detectSoftwareGl(): boolean {
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param) ?? '');
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch (err) {
+    console.warn('WebGL detection fallback triggered:', err);
+    return true;
+  }
+}
+
+export function isMobileDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || window.innerWidth < 768;
+}
+
+export function resolveEffectiveQuality(setting: QualityLevel, isSoftwareGl: boolean): 'high' | 'medium' | 'low' {
+  if (isSoftwareGl) return 'low';
+  if (setting !== 'auto') return setting;
+  return isMobileDevice() ? 'medium' : 'high';
+}
+
+export function createConfiguredRenderer(
+  container: HTMLElement,
+  isSoftwareGl: boolean,
+  quality: 'high' | 'medium' | 'low'
+): THREE.WebGLRenderer {
+  const renderer = new THREE.WebGLRenderer({
+    antialias: !isSoftwareGl && quality !== 'low',
+    powerPreference: 'high-performance',
+  });
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 0.95;
+
+  const dprCap = isSoftwareGl ? 1 : quality === 'high' ? 2 : quality === 'medium' ? 1.5 : 1;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, dprCap));
+  renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
+
+  renderer.shadowMap.enabled = !isSoftwareGl && quality !== 'low';
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+  container.innerHTML = '';
+  container.appendChild(renderer.domElement);
+  return renderer;
+}
+
+export function applyStudioEnvironment(
+  renderer: THREE.WebGLRenderer,
+  scene: THREE.Scene,
+  intensity = 0.55
+): THREE.Texture {
+  const pmremGenerator = new THREE.PMREMGenerator(renderer);
+  const envScene = new RoomEnvironment();
+  const renderTarget = pmremGenerator.fromScene(envScene, 0.04);
+  scene.environment = renderTarget.texture;
+  scene.environmentIntensity = intensity;
+  envScene.dispose();
+  pmremGenerator.dispose();
+  return renderTarget.texture;
+}
+
+export interface LoopHandle {
+  stop: () => void;
+}
+
+export function startPacedLoop(
+  renderer: THREE.WebGLRenderer,
+  isSoftwareGl: boolean,
+  onTick: (dt: number, elapsed: number) => void
+): LoopHandle {
+  let active = true;
+  let frameId = 0;
+  let lastTime = performance.now();
+  const startTime = lastTime;
+
+  function afterDraw(cb: () => void) {
+    const gl = renderer.getContext() as WebGL2RenderingContext;
+    if (!gl || typeof gl.fenceSync !== 'function') {
+      frameId = window.setTimeout(cb, 80);
+      return;
+    }
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const poll = () => {
+      if (!active) {
+        if (sync) gl.deleteSync(sync);
+        return;
+      }
+      const state = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
+      if (state === gl.UNSIGNALED) {
+        frameId = window.setTimeout(poll, 5);
+      } else {
+        if (sync) gl.deleteSync(sync);
+        frameId = window.setTimeout(cb, 80);
+      }
+    };
+    frameId = window.setTimeout(poll, 5);
+  }
+
+  function tick() {
+    if (!active) return;
+    const now = performance.now();
+    const rawDt = (now - lastTime) / 1000;
+    lastTime = now;
+    const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+    const elapsed = (now - startTime) / 1000;
+
+    onTick(dt, elapsed);
+
+    if (!active) return;
+    if (isSoftwareGl) {
+      afterDraw(tick);
+    } else {
+      frameId = requestAnimationFrame(tick);
+    }
+  }
+
+  if (isSoftwareGl) {
+    frameId = window.setTimeout(tick, 16);
+  } else {
+    frameId = requestAnimationFrame(tick);
+  }
+
+  return {
+    stop: () => {
+      active = false;
+      cancelAnimationFrame(frameId);
+      clearTimeout(frameId);
+    },
+  };
+}
+
+export function createAsphaltTextures(
+  renderer: THREE.WebGLRenderer,
+  roadHex: string,
+  isNight: boolean
+): {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+} {
+  const size = 512;
+  const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+
+  // 1. Albedo diffuse map
+  const diffCanvas = document.createElement('canvas');
+  diffCanvas.width = size;
+  diffCanvas.height = size;
+  const ctx = diffCanvas.getContext('2d')!;
+
+  ctx.fillStyle = roadHex;
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle asphalt aggregate grain
+  for (let i = 0; i < 8500; i++) {
+    const x = Math.random() * size;
+    const y = Math.random() * size;
+    const sz = Math.random() > 0.7 ? 2 : 1;
+    ctx.fillStyle = Math.random() > 0.48 ? 'rgba(255,255,255,0.045)' : 'rgba(0,0,0,0.10)';
+    ctx.fillRect(x, y, sz, sz);
+  }
+
+  // Subtle racing line rubber wear bands
+  const grooveGradL = ctx.createLinearGradient(96, 0, 198, 0);
+  grooveGradL.addColorStop(0, 'rgba(0,0,0,0)');
+  grooveGradL.addColorStop(0.5, isNight ? 'rgba(6,10,20,0.34)' : 'rgba(0,0,0,0.18)');
+  grooveGradL.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = grooveGradL;
+  ctx.fillRect(96, 0, 102, size);
+
+  const grooveGradR = ctx.createLinearGradient(314, 0, 416, 0);
+  grooveGradR.addColorStop(0, 'rgba(0,0,0,0)');
+  grooveGradR.addColorStop(0.5, isNight ? 'rgba(6,10,20,0.34)' : 'rgba(0,0,0,0.18)');
+  grooveGradR.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = grooveGradR;
+  ctx.fillRect(314, 0, 102, size);
+
+  // Outer solid edge lines + subtle inner shoulder rumble texture
+  ctx.fillStyle = 'rgba(241, 245, 249, 0.88)';
+  ctx.fillRect(16, 0, 9, size);
+  ctx.fillRect(487, 0, 9, size);
+
+  // Center dashed line
+  ctx.fillStyle = isNight ? 'rgba(56, 189, 248, 0.88)' : 'rgba(245, 158, 11, 0.92)';
+  for (let y = 16; y < size; y += 128) {
+    ctx.fillRect(252, y, 8, 66);
+  }
+
+  const map = new THREE.CanvasTexture(diffCanvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.anisotropy = maxAniso;
+
+  // 2. Bump map (asphalt pebble grain)
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = 256;
+  bumpCanvas.height = 256;
+  const bCtx = bumpCanvas.getContext('2d')!;
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 6000; i++) {
+    const v = 95 + Math.floor(Math.random() * 68);
+    bCtx.fillStyle = `rgb(${v},${v},${v})`;
+    bCtx.fillRect(Math.random() * 256, Math.random() * 256, 2, 2);
+  }
+  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.anisotropy = maxAniso;
+
+  // 3. Roughness map (glossy wheel tracks on wet night roads, rougher shoulders)
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = 256;
+  roughCanvas.height = 256;
+  const rCtx = roughCanvas.getContext('2d')!;
+  rCtx.fillStyle = isNight ? '#7a7a7a' : '#d2d2d2';
+  rCtx.fillRect(0, 0, 256, 256);
+  rCtx.fillStyle = isNight ? '#3c3c3c' : '#a8a8a8';
+  rCtx.fillRect(48, 0, 46, 256);
+  rCtx.fillRect(162, 0, 46, 256);
+  for (let i = 0; i < 2000; i++) {
+    rCtx.fillStyle = isNight ? 'rgba(40,40,40,0.22)' : 'rgba(220,220,220,0.18)';
+    rCtx.fillRect(Math.random() * 256, Math.random() * 256, 3, 6);
+  }
+  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.anisotropy = maxAniso;
+
+  return { map, bumpMap, roughnessMap };
+}
+
+let cachedCarbonTex: THREE.CanvasTexture | null = null;
+export function getSharedCarbonTexture(renderer: THREE.WebGLRenderer): THREE.CanvasTexture {
+  if (cachedCarbonTex) return cachedCarbonTex;
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#14171d';
+  ctx.fillRect(0, 0, 128, 128);
+  for (let y = 0; y < 128; y += 8) {
+    for (let x = 0; x < 128; x += 8) {
+      ctx.fillStyle = (x + y) % 16 === 0 ? '#262c38' : '#101218';
+      ctx.fillRect(x, y, 6, 4);
+      ctx.fillStyle = '#1c2029';
+      ctx.fillRect(x + 4, y + 4, 4, 4);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(10, 10);
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  tex.userData.sharedTex = true;
+  cachedCarbonTex = tex;
+  return tex;
+}
+
+let cachedTireTreadTex: THREE.CanvasTexture | null = null;
+export function getSharedTireTreadTexture(renderer: THREE.WebGLRenderer): THREE.CanvasTexture {
+  if (cachedTireTreadTex) return cachedTireTreadTex;
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#1b1d22';
+  ctx.fillRect(0, 0, 128, 256);
+
+  // Circumferential rain grooves + chevron tread blocks
+  ctx.fillStyle = '#0e1014';
+  ctx.fillRect(36, 0, 6, 256);
+  ctx.fillRect(61, 0, 6, 256);
+  ctx.fillRect(86, 0, 6, 256);
+
+  ctx.strokeStyle = '#0c0d11';
+  ctx.lineWidth = 4;
+  for (let y = 0; y < 256; y += 24) {
+    ctx.beginPath();
+    ctx.moveTo(8, y);
+    ctx.lineTo(56, y + 12);
+    ctx.moveTo(120, y);
+    ctx.lineTo(72, y + 12);
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(1, 3);
+  tex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+  tex.userData.sharedTex = true;
+  cachedTireTreadTex = tex;
+  return tex;
+}
+
+export function createCheckeredTexture(renderer: THREE.WebGLRenderer): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  const size = 32;
+  for (let y = 0; y < 128; y += size) {
+    for (let x = 0; x < 256; x += size) {
+      ctx.fillStyle = ((x / size + y / size) % 2 === 0) ? '#f8fafc' : '#0f172a';
+      ctx.fillRect(x, y, size, size);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  return tex;
+}
+
+export function createBuildingFacadeTexture(renderer: THREE.WebGLRenderer, isNight: boolean): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = isNight ? '#0a101d' : '#334155';
+  ctx.fillRect(0, 0, 256, 512);
+
+  for (let y = 14; y < 500; y += 24) {
+    // Floor slab divider
+    ctx.fillStyle = isNight ? '#111827' : '#1e293b';
+    ctx.fillRect(0, y - 4, 256, 3);
+    for (let x = 14; x < 242; x += 26) {
+      const lit = Math.random() > (isNight ? 0.30 : 0.56);
+      if (isNight) {
+        ctx.fillStyle = lit
+          ? Math.random() > 0.68 ? '#38bdf8' : '#fef08a'
+          : '#162033';
+      } else {
+        ctx.fillStyle = lit ? '#bae6fd' : '#1e293b';
+      }
+      ctx.fillRect(x, y, 16, 15);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  return tex;
+}
+
+let cachedContactShadowTex: THREE.CanvasTexture | null = null;
+export function getSharedContactShadowTexture(): THREE.CanvasTexture {
+  if (cachedContactShadowTex) return cachedContactShadowTex;
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createRadialGradient(128, 128, 22, 128, 128, 122);
+  grad.addColorStop(0, 'rgba(0, 0, 0, 0.78)');
+  grad.addColorStop(0.55, 'rgba(0, 0, 0, 0.40)');
+  grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 256, 256);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.userData.sharedTex = true;
+  cachedContactShadowTex = tex;
+  return tex;
+}
+
+export function createSkyDome(topHex: string, horizonHex: string, isNight: boolean): THREE.Mesh {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createLinearGradient(0, 0, 0, 512);
+  grad.addColorStop(0, topHex);
+  grad.addColorStop(0.42, topHex);
+  grad.addColorStop(0.56, horizonHex);
+  grad.addColorStop(1, horizonHex);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 512, 512);
+
+  if (isNight) {
+    // Crisp starfield in upper sky hemisphere
+    for (let i = 0; i < 240; i++) {
+      const alpha = 0.25 + Math.random() * 0.65;
+      const sz = Math.random() > 0.88 ? 2 : 1;
+      ctx.fillStyle = `rgba(226, 232, 240, ${alpha.toFixed(2)})`;
+      ctx.fillRect(Math.random() * 512, Math.random() * 210, sz, sz);
+    }
+  } else {
+    // Subtle sunlit cloud wisps near upper-mid sky
+    for (let i = 0; i < 36; i++) {
+      const cx = Math.random() * 512;
+      const cy = 115 + Math.random() * 110;
+      const rx = 28 + Math.random() * 64;
+      const ry = 6 + Math.random() * 14;
+      const cGrad = ctx.createRadialGradient(cx, cy, 2, cx, cy, rx);
+      cGrad.addColorStop(0, 'rgba(255, 255, 255, 0.20)');
+      cGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      ctx.fillStyle = cGrad;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(1, ry / rx);
+      ctx.beginPath();
+      ctx.arc(0, 0, rx, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  const geo = new THREE.SphereGeometry(1650, 32, 20);
+  const mat = new THREE.MeshBasicMaterial({ map: tex, side: THREE.BackSide, fog: false, depthWrite: false });
+  const dome = new THREE.Mesh(geo, mat);
+  dome.renderOrder = -10;
+  return dome;
+}
+
+export function disposeObjectTree(root: THREE.Object3D) {
+  const disposedGeos = new Set<THREE.BufferGeometry>();
+  const disposedMats = new Set<THREE.Material>();
+
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (mesh.geometry && !mesh.geometry.userData?.sharedGeo && !disposedGeos.has(mesh.geometry)) {
+      disposedGeos.add(mesh.geometry);
+      mesh.geometry.dispose();
+    }
+    if (mesh.material) {
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) {
+        if (m.userData?.sharedMat || disposedMats.has(m)) continue;
+        disposedMats.add(m);
+        const std = m as THREE.MeshStandardMaterial;
+        if (std.map && !std.map.userData?.sharedTex) std.map.dispose();
+        if (std.bumpMap && !std.bumpMap.userData?.sharedTex) std.bumpMap.dispose();
+        if (std.normalMap && !std.normalMap.userData?.sharedTex) std.normalMap.dispose();
+        if (std.roughnessMap && !std.roughnessMap.userData?.sharedTex) std.roughnessMap.dispose();
+        std.dispose();
+      }
+    }
+  });
+}

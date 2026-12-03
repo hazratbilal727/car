@@ -1,0 +1,6 @@
+{
+  "name": "Apex Velocity",
+  "description": "A procedural 3D car racing game built with Three.js and Rapier physics featuring custom vehicles, dynamic tracks, AI rivals, and full progression.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
