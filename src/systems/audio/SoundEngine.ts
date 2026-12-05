@@ -34,6 +34,14 @@ class ProceduralSoundEngine {
   private hornGain: GainNode | null = null;
   private hornActive = false;
 
+  // Gas pump fueling continuous nodes
+  private fuelSource: AudioBufferSourceNode | null = null;
+  private fuelFilter: BiquadFilterNode | null = null;
+  private fuelGain: GainNode | null = null;
+  private fuelPumpOsc: OscillatorNode | null = null;
+  private fuelPumpOscGain: GainNode | null = null;
+  private fuelingActive = false;
+
   private noiseBuffer: AudioBuffer | null = null;
   private engineRunning = false;
   private musicTimer: number | null = null;
@@ -262,6 +270,7 @@ class ProceduralSoundEngine {
     this.nitroSource = null;
     this.windSource = null;
     this.setHorn(false);
+    this.setFuelingAudio(false);
   }
 
   public setHorn(active: boolean) {
@@ -300,6 +309,109 @@ class ProceduralSoundEngine {
       this.hornOsc2.start(now);
     }
     this.hornGain.gain.setTargetAtTime(0.16, now, 0.015);
+  }
+
+  public setFuelingAudio(active: boolean) {
+    if (active === this.fuelingActive) return;
+    this.fuelingActive = active;
+    if (!active) {
+      if (this.ctx) {
+        const now = this.ctx.currentTime;
+        this.fuelGain?.gain.setTargetAtTime(0, now, 0.04);
+        this.fuelPumpOscGain?.gain.setTargetAtTime(0, now, 0.04);
+      }
+      return;
+    }
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+    if (!this.fuelSource && this.noiseBuffer) {
+      this.fuelSource = ctx.createBufferSource();
+      this.fuelSource.buffer = this.noiseBuffer;
+      this.fuelSource.loop = true;
+
+      this.fuelFilter = ctx.createBiquadFilter();
+      this.fuelFilter.type = 'bandpass';
+      this.fuelFilter.frequency.setValueAtTime(520, now);
+      this.fuelFilter.Q.setValueAtTime(1.4, now);
+
+      this.fuelGain = ctx.createGain();
+      this.fuelGain.gain.setValueAtTime(0, now);
+
+      this.fuelSource.connect(this.fuelFilter);
+      this.fuelFilter.connect(this.fuelGain);
+      this.fuelGain.connect(this.sfxGain);
+      this.fuelSource.start(now);
+    }
+    if (!this.fuelPumpOsc) {
+      this.fuelPumpOsc = ctx.createOscillator();
+      this.fuelPumpOsc.type = 'sine';
+      this.fuelPumpOsc.frequency.setValueAtTime(118, now);
+
+      this.fuelPumpOscGain = ctx.createGain();
+      this.fuelPumpOscGain.gain.setValueAtTime(0, now);
+      this.fuelPumpOsc.connect(this.fuelPumpOscGain);
+      this.fuelPumpOscGain.connect(this.sfxGain);
+      this.fuelPumpOsc.start(now);
+    }
+    this.fuelGain?.gain.setTargetAtTime(0.085, now, 0.06);
+    this.fuelPumpOscGain?.gain.setTargetAtTime(0.035, now, 0.06);
+  }
+
+  public playNozzleAttach() {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(420, now);
+    osc.frequency.exponentialRampToValueAtTime(180, now + 0.06);
+    gain.gain.setValueAtTime(0.12, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.075);
+  }
+
+  public playNozzleShutoff() {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+    [0, 0.085].forEach((offset, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'square';
+      const t = now + offset;
+      osc.frequency.setValueAtTime(idx === 0 ? 320 : 540, t);
+      osc.frequency.exponentialRampToValueAtTime(120, t + 0.055);
+      gain.gain.setValueAtTime(0.11, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.065);
+      osc.connect(gain);
+      gain.connect(this.sfxGain!);
+      osc.start(t);
+      osc.stop(t + 0.07);
+    });
+  }
+
+  public playLowFuelChime() {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+    [0, 0.16].forEach((offset) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      const t = now + offset;
+      osc.frequency.setValueAtTime(880, t);
+      gain.gain.setValueAtTime(0.085, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+      osc.connect(gain);
+      gain.connect(this.sfxGain!);
+      osc.start(t);
+      osc.stop(t + 0.13);
+    });
   }
 
   public playBlinkerTick(on: boolean) {

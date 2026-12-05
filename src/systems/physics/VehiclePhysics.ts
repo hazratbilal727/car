@@ -31,7 +31,34 @@ export interface EffectiveCarPhysics {
   nitroPower: number;
   nitroDrainRate: number;
   nitroRegenRate: number;
+  tankCapacityL: number;
   dimensions: { width: number; height: number; length: number };
+}
+
+function getTankCapacityForStyle(style: CarSpec['chassisStyle']): number {
+  switch (style) {
+    case 'formula':
+      return 48;
+    case 'tuner':
+    case 'rally':
+    case 'buggy':
+      return 56;
+    case 'supercar':
+    case 'endurance':
+      return 62;
+    case 'muscle':
+      return 68;
+    case 'hyper_ev':
+      return 74;
+    case 'suv':
+      return 82;
+    case 'van':
+      return 86;
+    case 'pickup':
+      return 96;
+    default:
+      return 60;
+  }
 }
 
 export function computeEffectivePhysics(spec: CarSpec, cfg?: CarCustomization): EffectiveCarPhysics {
@@ -52,6 +79,7 @@ export function computeEffectivePhysics(spec: CarSpec, cfg?: CarCustomization): 
     nitroPower: spec.physics.nitroPower * (1 + (upg.nitro - 1) * 0.03),
     nitroDrainRate: 28 / nitMult,
     nitroRegenRate: 7.5 * nitMult,
+    tankCapacityL: getTankCapacityForStyle(spec.chassisStyle),
     dimensions: spec.physics.dimensions,
   };
 }
@@ -83,6 +111,8 @@ export interface VehicleRuntime {
   gear: number; // -1 = R, 0 = N, 1..6
   rpm: number;
   nitro: number;
+  fuel: number; // 0..100 %
+  outOfFuel: boolean;
   isNitroActive: boolean;
   isDrifting: boolean;
   isBraking: boolean;
@@ -117,13 +147,13 @@ export function createTrackPhysicsWorld(track: BuiltTrack): PhysicsWorldContext 
   const segRight = new THREE.Vector3();
   const quat = new THREE.Quaternion();
 
-  // Place continuous low-friction static barrier colliders aligned along each segment chord
-  for (let i = 0; i < samples.length; i += 2) {
+  // Place continuous low-friction static barrier colliders 1:1 with every visual track segment
+  for (let i = 0; i < samples.length; i++) {
     const sA = samples[i];
-    const sB = samples[(i + 2) % samples.length];
+    const sB = samples[(i + 1) % samples.length];
     const dx = sB.position.x - sA.position.x;
     const dz = sB.position.z - sA.position.z;
-    const segLen = Math.max(2, Math.hypot(dx, dz));
+    const segLen = Math.max(1.2, Math.hypot(dx, dz));
     segDir.set(dx, 0, dz).normalize();
     segRight.crossVectors(segDir, up).normalize();
 
@@ -134,20 +164,11 @@ export function createTrackPhysicsWorld(track: BuiltTrack): PhysicsWorldContext 
     quat.setFromAxisAngle(up, yaw);
 
     for (const side of [-1, 1]) {
-      // Leave open drivable mouths along right-shoulder parking bays & left/right road junctions
-      if (
-        side === -1 &&
-        (track.leftJunctionSegments.has(i) || track.leftJunctionSegments.has((i + 1) % samples.length))
-      ) {
+      // Leave open drivable mouths along right-shoulder parking bays, gas stations & road junctions
+      if (side === -1 && track.leftJunctionSegments.has(i)) {
         continue;
       }
-      if (
-        side === 1 &&
-        (track.bayMouthSegments.has(i) ||
-          track.bayMouthSegments.has((i + 1) % samples.length) ||
-          track.rightJunctionSegments.has(i) ||
-          track.rightJunctionSegments.has((i + 1) % samples.length))
-      ) {
+      if (side === 1 && (track.bayMouthSegments.has(i) || track.rightJunctionSegments.has(i))) {
         continue;
       }
       const wx = midX + segRight.x * side * colliderCenterOffset;
@@ -156,7 +177,7 @@ export function createTrackPhysicsWorld(track: BuiltTrack): PhysicsWorldContext 
         .setTranslation(wx, midY + 1.0, wz)
         .setRotation({ x: quat.x, y: quat.y, z: quat.z, w: quat.w });
       const body = world.createRigidBody(bodyDesc);
-      const colDesc = RAPIER.ColliderDesc.cuboid(0.58, 2.5, segLen * 0.54)
+      const colDesc = RAPIER.ColliderDesc.cuboid(0.56, 2.5, segLen * 0.56)
         .setRestitution(0.20)
         .setFriction(0.015);
       const col = world.createCollider(colDesc, body);
@@ -291,6 +312,84 @@ export function createTrackPhysicsWorld(track: BuiltTrack): PhysicsWorldContext 
     }
   }
 
+  // Pump islands, 24H convenience store, back perimeter & wing wall colliders for each Gas Service Plaza
+  const stationOutwardEdge = halfRoad + 31.0;
+  const stWingLen = stationOutwardEdge - wallInnerOffset + 0.4;
+  for (const st of track.gasStations) {
+    const startS = samples[st.startIdx];
+    const midS = samples[st.midIdx];
+    const endS = samples[st.endIdx];
+    const stSpan = Math.max(44, startS.position.distanceTo(endS.position));
+    const stYaw = Math.atan2(midS.tangent.x, midS.tangent.z);
+
+    // Back perimeter safety wall collider behind convenience store
+    quat.setFromAxisAngle(up, stYaw);
+    const backWallX = midS.position.x + midS.right.x * (stationOutwardEdge + 0.55);
+    const backWallZ = midS.position.z + midS.right.z * (stationOutwardEdge + 0.55);
+    const stBackBody = world.createRigidBody(
+      RAPIER.RigidBodyDesc.fixed()
+        .setTranslation(backWallX, midS.position.y + 1.0, backWallZ)
+        .setRotation({ x: quat.x, y: quat.y, z: quat.z, w: quat.w })
+    );
+    const stBackCol = world.createCollider(
+      RAPIER.ColliderDesc.cuboid(0.55, 2.5, stSpan * 0.5 + 0.5)
+        .setRestitution(0.18)
+        .setFriction(0.02),
+      stBackBody
+    );
+    wallColliderHandles.add(stBackCol.handle);
+
+    // Entrance & exit wing wall colliders framing the station mouth cleanly
+    for (const edgeS of [startS, endS]) {
+      const sideYaw = Math.atan2(edgeS.tangent.x, edgeS.tangent.z);
+      quat.setFromAxisAngle(up, sideYaw);
+      const wingCenterX = edgeS.position.x + edgeS.right.x * (wallInnerOffset + stWingLen * 0.5);
+      const wingCenterZ = edgeS.position.z + edgeS.right.z * (wallInnerOffset + stWingLen * 0.5);
+      const stWingBody = world.createRigidBody(
+        RAPIER.RigidBodyDesc.fixed()
+          .setTranslation(wingCenterX, edgeS.position.y + 1.0, wingCenterZ)
+          .setRotation({ x: quat.x, y: quat.y, z: quat.z, w: quat.w })
+      );
+      const stWingCol = world.createCollider(
+        RAPIER.ColliderDesc.cuboid(stWingLen * 0.5, 2.5, 0.34)
+          .setRestitution(0.18)
+          .setFriction(0.02),
+        stWingBody
+      );
+      wallColliderHandles.add(stWingCol.handle);
+    }
+
+    for (const isl of st.islands) {
+      quat.setFromAxisAngle(up, isl.yaw);
+      const islandBody = world.createRigidBody(
+        RAPIER.RigidBodyDesc.fixed()
+          .setTranslation(isl.center.x, isl.center.y + 1.1, isl.center.z)
+          .setRotation({ x: quat.x, y: quat.y, z: quat.z, w: quat.w })
+      );
+      const islandCol = world.createCollider(
+        RAPIER.ColliderDesc.cuboid(isl.halfW, 2.4, isl.halfL)
+          .setRestitution(0.15)
+          .setFriction(0.02),
+        islandBody
+      );
+      wallColliderHandles.add(islandCol.handle);
+    }
+
+    quat.setFromAxisAngle(up, st.kioskYaw);
+    const kioskBody = world.createRigidBody(
+      RAPIER.RigidBodyDesc.fixed()
+        .setTranslation(st.kioskCenter.x, st.kioskCenter.y + 1.5, st.kioskCenter.z)
+        .setRotation({ x: quat.x, y: quat.y, z: quat.z, w: quat.w })
+    );
+    const kioskCol = world.createCollider(
+      RAPIER.ColliderDesc.cuboid(st.kioskHalfW, 2.8, st.kioskHalfD)
+        .setRestitution(0.18)
+        .setFriction(0.03),
+      kioskBody
+    );
+    wallColliderHandles.add(kioskCol.handle);
+  }
+
   return {
     world,
     eventQueue,
@@ -372,6 +471,8 @@ export function spawnVehicleRigidBody(
     gear: 0,
     rpm: 850,
     nitro: 100,
+    fuel: isPlayer ? 74 : 100,
+    outOfFuel: false,
     isNitroActive: false,
     isDrifting: false,
     isBraking: false,
@@ -478,10 +579,29 @@ export function stepVehiclePhysics(
   // Smooth steering & throttle response so digital key presses feel progressive, never twitchy
   const steerLerpRate = Math.abs(input.steer) > 0.05 ? 11.5 : 14.5;
   v.steerSmoothed = THREE.MathUtils.damp(v.steerSmoothed, input.steer, steerLerpRate, dt);
-  v.throttleSmoothed = THREE.MathUtils.damp(v.throttleSmoothed, input.throttle, 12.0, dt);
+  v.throttleSmoothed = THREE.MathUtils.damp(
+    v.throttleSmoothed,
+    v.outOfFuel ? 0 : input.throttle,
+    12.0,
+    dt
+  );
 
-  // Nitro boost management
-  const wantsNitro = input.nitro && v.nitro > 2 && input.throttle > 0.1;
+  // Realistic Fuel Consumption for player vehicle
+  if (v.isPlayer) {
+    if (v.fuel > 0) {
+      const tankScale = 60 / Math.max(40, v.physics.tankCapacityL);
+      const idleBurn = 0.014;
+      const driveBurn = (0.34 + (v.rpm / 8200) * 0.44) * v.throttleSmoothed;
+      const boostBurn = v.isNitroActive ? 0.52 : 0;
+      v.fuel = Math.max(0, v.fuel - (idleBurn + driveBurn + boostBurn) * tankScale * dt);
+      v.outOfFuel = v.fuel <= 0;
+    } else {
+      v.outOfFuel = true;
+    }
+  }
+
+  // Nitro boost management (disabled when tank is dry)
+  const wantsNitro = !v.outOfFuel && input.nitro && v.nitro > 2 && input.throttle > 0.1;
   v.isNitroActive = wantsNitro;
   if (wantsNitro) {
     v.nitro = Math.max(0, v.nitro - v.physics.nitroDrainRate * dt);
@@ -506,7 +626,7 @@ export function stepVehiclePhysics(
 
   // Longitudinal engine / progressive braking / reverse forces
   let longAccel = 0;
-  if (v.throttleSmoothed > 0.01) {
+  if (!v.outOfFuel && v.throttleSmoothed > 0.01) {
     if (forwardSpeed < maxSpd) {
       const speedRatio = THREE.MathUtils.clamp(forwardSpeed / maxSpd, 0, 1);
       // Responsive launch curve with smooth top-end taper
@@ -517,10 +637,10 @@ export function stepVehiclePhysics(
 
   let brakingActive = false;
   if (input.brake > 0) {
-    if (forwardSpeed > 1.2) {
+    if (forwardSpeed > 0.35) {
       brakingActive = true;
       longAccel -= (v.physics.brakeForce / v.physics.mass) * input.brake;
-    } else if (forwardSpeed > -maxSpd * 0.34) {
+    } else if (!v.outOfFuel && forwardSpeed > -maxSpd * 0.34) {
       longAccel -= ((v.physics.engineForce * 0.58) / v.physics.mass) * input.brake;
     }
   }
@@ -554,10 +674,11 @@ export function stepVehiclePhysics(
 
   v.body.setLinvel({ x: newVx, y: 0, z: newVz }, true);
 
-  // Speed-dependent steering authority + drift countersteer stability
-  const speedNorm = Math.min(1, speed / 22);
+  // Speed-dependent steering authority (crisp low-speed parking/pump control without standstill spin)
+  const speedNorm =
+    speed < 0.16 ? 0 : THREE.MathUtils.clamp(0.32 + (speed / 13.5) * 0.68, 0, 1);
   const steerSensitivity = THREE.MathUtils.lerp(1.0, 0.44, Math.min(1, speed / 70));
-  const reverseFlip = forwardSpeed < -0.5 ? -1 : 1;
+  const reverseFlip = forwardSpeed < -0.15 ? -1 : 1;
   const driftTurnBoost = input.handbrake ? 1.36 : 1.0;
 
   const targetAngVelY =
@@ -567,7 +688,7 @@ export function stepVehiclePhysics(
   const dampedAng = THREE.MathUtils.damp(currentAng, targetAngVelY, 13.5, dt);
   v.body.setAngvel({ x: 0, y: dampedAng, z: 0 }, true);
 
-  // Smooth elevation & soft safety containment (expanded across paved parking bays & junction mouths)
+  // Smooth elevation & soft safety containment (smoothly expanded across parking bays, gas plazas & junction mouths)
   const smoothedY = THREE.MathUtils.damp(pos.y, trackSample.y, 24, dt);
   let nextX = pos.x;
   let nextZ = pos.z;
@@ -582,23 +703,30 @@ export function stepVehiclePhysics(
   if (trackSample.roadId === 'main') {
     for (let bi = 0; bi < track.parkingBays.length; bi++) {
       const bay = track.parkingBays[bi];
-      if (trackSample.nearestIdx >= bay.startIdx && trackSample.nearestIdx <= bay.endIdx) {
-        activeBayMaxRight = bay.maxRightOffset;
-        break;
+      if (trackSample.nearestIdx >= bay.startIdx - 1 && trackSample.nearestIdx <= bay.endIdx + 1) {
+        activeBayMaxRight = Math.max(activeBayMaxRight, bay.maxRightOffset);
+      }
+    }
+    for (let si = 0; si < track.gasStations.length; si++) {
+      const gs = track.gasStations[si];
+      if (trackSample.nearestIdx >= gs.startIdx - 2 && trackSample.nearestIdx <= gs.endIdx + 2) {
+        activeBayMaxRight = Math.max(activeBayMaxRight, gs.maxRightOffset);
       }
     }
   }
 
   let maxSafeOffset =
-    activeBayMaxRight > 0 && lateralSigned > 0 ? activeBayMaxRight : halfRoad + 2.15;
+    activeBayMaxRight > 0 && lateralSigned > 0 ? activeBayMaxRight : halfRoad + 2.45;
   if (trackSample.nearJunctionRadius > 0) {
     maxSafeOffset = Math.max(maxSafeOffset, trackSample.nearJunctionRadius + 2.5);
   }
 
-  if (trackSample.distToCenter > maxSafeOffset) {
+  // Only softly nudge back if well beyond physical guardrail bounds (never snap-teleport across plaza)
+  if (trackSample.distToCenter > maxSafeOffset + 1.2) {
     const d = Math.hypot(toCarX, toCarZ);
-    if (d > maxSafeOffset) {
-      const clampRatio = maxSafeOffset / d;
+    if (d > maxSafeOffset + 1.2) {
+      const targetD = THREE.MathUtils.damp(d, maxSafeOffset + 0.5, 14, dt);
+      const clampRatio = targetD / d;
       nextX = nearestSample.position.x + toCarX * clampRatio;
       nextZ = nearestSample.position.z + toCarZ * clampRatio;
     }
@@ -630,7 +758,7 @@ export function stepVehiclePhysics(
   let nextGear = 1;
   if (forwardSpeed < -0.6) {
     nextGear = -1;
-  } else if (speed < 0.35 && input.throttle < 0.05 && input.brake < 0.05) {
+  } else if (speed < 0.35 && (v.outOfFuel || (input.throttle < 0.05 && input.brake < 0.05))) {
     nextGear = 0;
   } else {
     const thresholds = [0, 42, 84, 132, 184, 238];
@@ -648,7 +776,9 @@ export function stepVehiclePhysics(
   const bandMin = gIdx === 1 ? 0 : gearBands[gIdx - 1] * 0.72;
   const bandMax = gearBands[gIdx];
   const bandRatio = v.gear === 0 ? 0 : THREE.MathUtils.clamp((speedKmh - bandMin) / Math.max(20, bandMax - bandMin), 0, 1);
-  const targetRpm = (v.gear === 0 ? 850 : 950) + bandRatio * 6850 + (wantsNitro ? 420 : 0);
+  const targetRpm = v.outOfFuel
+    ? 0
+    : (v.gear === 0 ? 850 : 950) + bandRatio * 6850 + (wantsNitro ? 420 : 0);
   v.rpm = THREE.MathUtils.damp(v.rpm, Math.min(8200, targetRpm), 12, dt);
 
   return { shiftedGear: prevGear !== nextGear && nextGear > 0 && prevGear > 0 };

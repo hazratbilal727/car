@@ -398,6 +398,59 @@ export const DRIVING_MODES: DrivingModeSpec[] = [
   },
 ];
 
+export interface FuelGradeSpec {
+  id: 'regular' | 'plus' | 'premium' | 'diesel';
+  label: string;
+  octane: string;
+  pricePerLiter: number;
+  displayPrice: string;
+  color: string;
+  perk: string;
+}
+
+export const FUEL_GRADES: FuelGradeSpec[] = [
+  {
+    id: 'regular',
+    label: 'Regular',
+    octane: '87',
+    pricePerLiter: 1.5,
+    displayPrice: '$3.49',
+    color: '#eab308',
+    perk: 'Standard Pump',
+  },
+  {
+    id: 'plus',
+    label: 'Plus',
+    octane: '89',
+    pricePerLiter: 2.0,
+    displayPrice: '$3.89',
+    color: '#3b82f6',
+    perk: 'Clean Burn',
+  },
+  {
+    id: 'premium',
+    label: 'Premium',
+    octane: '93',
+    pricePerLiter: 2.8,
+    displayPrice: '$4.29',
+    color: '#ef4444',
+    perk: '+Full Boost',
+  },
+  {
+    id: 'diesel',
+    label: 'Diesel',
+    octane: 'D2',
+    pricePerLiter: 2.2,
+    displayPrice: '$3.99',
+    color: '#10b981',
+    perk: 'High Torque',
+  },
+];
+
+export function getFuelGradeSpec(id: string): FuelGradeSpec {
+  return FUEL_GRADES.find((g) => g.id === id) ?? FUEL_GRADES[0];
+}
+
 export function getCarSpec(id: string): CarSpec {
   return CAR_SPECS.find((c) => c.id === id) ?? CAR_SPECS[0];
 }

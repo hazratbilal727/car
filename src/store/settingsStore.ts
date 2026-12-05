@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { CameraMode, QualityLevel } from '../types/game';
+import { CameraMode, GasTrafficMode, QualityLevel } from '../types/game';
 
 const SETTINGS_KEY = 'car_simulator_settings_v1';
 
@@ -13,6 +13,7 @@ export interface SettingsState {
   showMinimap: boolean;
   touchControls: 'auto' | 'on' | 'off';
   unitSystem: 'kmh' | 'mph';
+  gasTrafficMode: GasTrafficMode;
 }
 
 const DEFAULT_SETTINGS: SettingsState = {
@@ -25,6 +26,7 @@ const DEFAULT_SETTINGS: SettingsState = {
   showMinimap: true,
   touchControls: 'auto',
   unitSystem: 'kmh',
+  gasTrafficMode: 'wait',
 };
 
 function loadSettings(): SettingsState {
@@ -72,6 +74,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
       showMinimap: s.showMinimap,
       touchControls: s.touchControls,
       unitSystem: s.unitSystem,
+      gasTrafficMode: s.gasTrafficMode,
     });
   },
 

@@ -1,6 +1,6 @@
 import { MutableRefObject, useEffect, useRef } from 'react';
 import * as THREE from 'three';
-import { CAR_SPECS, getCarSpec, getDrivingModeSpec } from '../../data/cars';
+import { CAR_SPECS, getCarSpec, getDrivingModeSpec, getFuelGradeSpec } from '../../data/cars';
 import { getTrackSpec } from '../../data/tracks';
 import { useGameStore } from '../../store/gameStore';
 import { usePlayerStore } from '../../store/playerStore';
@@ -19,7 +19,12 @@ import {
 } from '../../systems/physics/VehiclePhysics';
 import { ParticlePool } from '../../systems/procedural/ParticlePool';
 import { createProceduralCar, ProceduralCarRig } from '../../systems/procedural/ProceduralCar';
-import { buildProceduralTrack, BuiltParkingBay } from '../../systems/procedural/TrackGenerator';
+import {
+  buildProceduralTrack,
+  BuiltFuelPumpBay,
+  BuiltParkingBay,
+  FuelPumpVisualState,
+} from '../../systems/procedural/TrackGenerator';
 import {
   computeTrafficVehicleInput,
   createTrafficDriverProfile,
@@ -33,7 +38,15 @@ import {
   resolveEffectiveQuality,
   startPacedLoop,
 } from '../../systems/rendering/rendererUtils';
-import { CarCustomization, DriveResultPayload, TurnSignalState } from '../../types/game';
+import {
+  CarCustomization,
+  DriveResultPayload,
+  FuelGradeId,
+  FuelStationTelemetry,
+  HeadlightMode,
+  TurnSignalState,
+  WiperMode,
+} from '../../types/game';
 
 export interface TouchInputState {
   left: boolean;
@@ -44,10 +57,15 @@ export interface TouchInputState {
   nitro: boolean;
   horn: boolean;
   toggleHeadlightsReq: number;
+  toggleWipersReq: number;
   toggleLeftSignalReq: number;
   toggleRightSignalReq: number;
   toggleHazardReq: number;
   finishSessionReq: number;
+  fuelHold: boolean;
+  fuelAutoToggleReq: number;
+  selectFuelGrade: FuelGradeId | null;
+  emergencyFuelReq: number;
 }
 
 interface GameCanvasProps {
@@ -87,20 +105,45 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
     let loopHandle: { stop: () => void } | null = null;
     let lastHandledResetCount = useGameStore.getState().resetRequestCount;
     let lastHeadlightReq = touchInputRef.current.toggleHeadlightsReq;
+    let lastWiperReq = touchInputRef.current.toggleWipersReq;
     let lastLeftSigReq = touchInputRef.current.toggleLeftSignalReq;
     let lastRightSigReq = touchInputRef.current.toggleRightSignalReq;
     let lastHazardReq = touchInputRef.current.toggleHazardReq;
     let lastFinishReq = touchInputRef.current.finishSessionReq;
+    let lastFuelAutoReq = touchInputRef.current.fuelAutoToggleReq;
+    let lastEmergencyFuelReq = touchInputRef.current.emergencyFuelReq;
 
     const heldKeys: Record<string, boolean> = {};
     const pendingKeyEvents = {
       toggleHeadlights: false,
+      toggleWipers: false,
       toggleLeftSignal: false,
       toggleRightSignal: false,
       toggleHazard: false,
+      toggleAutoFuel: false,
+      selectGrade: null as FuelGradeId | null,
+      emergencyFuel: false,
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+        return;
+      }
+
+      if (e.code === 'Escape' && !e.repeat) {
+        const gs = useGameStore.getState();
+        if (gs.drivePhase === 'active') {
+          gs.pauseDrive();
+        } else if (gs.drivePhase === 'paused') {
+          gs.resumeDrive();
+        }
+        return;
+      }
+
+      const gs = useGameStore.getState();
+      if (gs.drivePhase !== 'active') return;
+
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
         e.preventDefault();
       }
@@ -114,6 +157,10 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
         pendingKeyEvents.toggleHeadlights = true;
         soundEngine.playUiClick(680);
       }
+      if (e.code === 'KeyV' && !e.repeat) {
+        pendingKeyEvents.toggleWipers = true;
+        soundEngine.playUiClick(620);
+      }
       if (e.code === 'KeyQ' && !e.repeat) {
         pendingKeyEvents.toggleLeftSignal = true;
       }
@@ -123,20 +170,17 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
       if (e.code === 'KeyX' && !e.repeat) {
         pendingKeyEvents.toggleHazard = true;
       }
-      if (e.code === 'KeyR' && !e.repeat) {
-        const gs = useGameStore.getState();
-        if (gs.drivePhase === 'active') {
-          gs.requestVehicleReset();
-          soundEngine.playUiClick(520);
-        }
+      if (e.code === 'KeyG' && !e.repeat) {
+        pendingKeyEvents.toggleAutoFuel = true;
+        pendingKeyEvents.emergencyFuel = true;
       }
-      if (e.code === 'Escape' && !e.repeat) {
-        const gs = useGameStore.getState();
-        if (gs.drivePhase === 'active') {
-          gs.pauseDrive();
-        } else if (gs.drivePhase === 'paused') {
-          gs.resumeDrive();
-        }
+      if (e.code === 'Digit1' && !e.repeat) pendingKeyEvents.selectGrade = 'regular';
+      if (e.code === 'Digit2' && !e.repeat) pendingKeyEvents.selectGrade = 'plus';
+      if (e.code === 'Digit3' && !e.repeat) pendingKeyEvents.selectGrade = 'premium';
+      if (e.code === 'Digit4' && !e.repeat) pendingKeyEvents.selectGrade = 'diesel';
+      if (e.code === 'KeyR' && !e.repeat) {
+        gs.requestVehicleReset();
+        soundEngine.playUiClick(520);
       }
     };
 
@@ -147,6 +191,7 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
     const onBlur = () => {
       for (const k of Object.keys(heldKeys)) heldKeys[k] = false;
       soundEngine.setHorn(false);
+      soundEngine.setFuelingAudio(false);
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -177,7 +222,7 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
       const camera = new THREE.PerspectiveCamera(
         62,
         (container.clientWidth || window.innerWidth) / (container.clientHeight || window.innerHeight),
-        0.2,
+        0.1,
         1950
       );
 
@@ -254,6 +299,7 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
         renderer,
         isSoftwareGl,
         withSpotLight: true,
+        perCarRotor: true,
       });
       playerRig.root.position.copy(playerSpawnPos);
       playerRig.root.rotation.y = playerStartHeading;
@@ -320,6 +366,47 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
         tRig.root.rotation.y = heading;
         scene.add(tRig.root);
         rigs.set(tRuntime.id, tRig);
+      }
+
+      // Pre-populate Station #0 with 1-2 vehicles actively refueling so players see live station activity right away
+      if (
+        track.gasStations.length > 0 &&
+        useSettingsStore.getState().gasTrafficMode !== 'off' &&
+        sameLaneTraffic.length >= 2
+      ) {
+        const st0 = track.gasStations[0];
+        const preAssign: Array<{ tv: VehicleRuntime; pb: BuiltFuelPumpBay; timer: number }> = [];
+        if (st0.pumpBays[2]) preAssign.push({ tv: sameLaneTraffic[0], pb: st0.pumpBays[2], timer: 14.5 });
+        if (sameLaneTraffic.length >= 3 && st0.pumpBays[1]) {
+          preAssign.push({ tv: sameLaneTraffic[1], pb: st0.pumpBays[1], timer: 10.5 });
+        }
+        for (const item of preAssign) {
+          const { tv, pb, timer } = item;
+          const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), pb.heading);
+          tv.body.setTranslation({ x: pb.position.x, y: pb.position.y + 0.05, z: pb.position.z }, true);
+          tv.body.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }, true);
+          tv.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+          tv.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+          tv.prevPos.copy(pb.position);
+          tv.currPos.copy(pb.position);
+          tv.heading = pb.heading;
+          tv.prevHeading = pb.heading;
+          tv.currHeading = pb.heading;
+          tv.nearestTrackIdx = st0.midIdx;
+          const rig = rigs.get(tv.id);
+          if (rig) {
+            rig.root.position.copy(pb.position);
+            rig.root.rotation.y = pb.heading;
+          }
+          const prof = trafficProfiles.get(tv.id);
+          if (prof) {
+            prof.fuelState = 'fueling';
+            prof.targetStationId = st0.id;
+            prof.targetPumpId = pb.id;
+            prof.fuelTimerSec = timer;
+            prof.fuelElapsedStateSec = 0;
+          }
+        }
       }
 
       // Left-lane opposite-direction oncoming traffic
@@ -499,12 +586,20 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
       let camBlendTimer = 1.0;
 
       // Automotive systems state
-      let headlightsOn = trackSpec.isNight;
+      let headlightMode: HeadlightMode = trackSpec.isNight ? 'low' : 'off';
+      let headlightsOn = headlightMode !== 'off';
+      let wiperMode: WiperMode = 'off';
+      let wiperPhase = 0;
+      let wiperSweep = 0;
+      let fuelDoorAngle = 0;
+      let fuelDoorOpen = false;
+      let atPumpForDoor = false;
+      let brakeHeat = 0;
       let turnSignal: TurnSignalState = 'off';
       let lastBlinkState = false;
       let hornActive = false;
 
-      // Parking, exploration landmarks & waypoint challenge tracking
+      // Parking, exploration landmarks, gas station refueling & waypoint challenge tracking
       const completedBays = new Set<string>();
       const discoveredZones = new Set<string>();
       let targetBayIdx = 0;
@@ -513,6 +608,16 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
       let activeWpIdx = 0;
       let activeNotification: string | null = null;
       let notificationTimer = 0;
+
+      // Gas Station Refueling Session State
+      let selectedFuelGrade: FuelGradeId = 'regular';
+      let autoFillActive = false;
+      let isRefuelingActive = false;
+      let currentPumpId: string | null = null;
+      let litersPumpedSession = 0;
+      let costSessionCoins = 0;
+      let fuelCostAccum = 0;
+      let lowFuelChimePlayed = false;
 
       const pushNotification = (msg: string, durationSec = 3.4) => {
         activeNotification = msg;
@@ -528,21 +633,8 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
           track.setTargetBay(null);
           track.setActiveWaypoint(activeWpIdx);
         } else {
-          // Highlight nearest uncompleted parking bay in Free Roam & Traffic Cruise
-          let bestBayId: string | null = null;
-          let bestDist = Infinity;
-          for (const b of track.parkingBays) {
-            if (completedBays.has(b.id)) continue;
-            const d = Math.hypot(
-              playerRuntime.currPos.x - b.center.x,
-              playerRuntime.currPos.z - b.center.z
-            );
-            if (d < bestDist) {
-              bestDist = d;
-              bestBayId = b.id;
-            }
-          }
-          track.setTargetBay(bestBayId);
+          // Keep roads free of floating beacon cylinders during open roaming
+          track.setTargetBay(null);
           track.setActiveWaypoint(null);
         }
       };
@@ -563,6 +655,8 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
         if (sessionEnded) return;
         sessionEnded = true;
         soundEngine.setHorn(false);
+        soundEngine.setFuelingAudio(false);
+        usePlayerStore.getState().saveProfileSnapshot();
 
         const cleanDrivingPct = Math.max(40, Math.round(100 - playerRuntime.damagePct));
         const distanceBonusCoins = Math.round((totalDistanceMeters / 1000) * 140);
@@ -661,6 +755,129 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
         };
       };
 
+      const getOccupiedPumpsMap = () => {
+        const map = new Map<string, { vehicleId: string; remainingSec: number }>();
+        for (const tv of allTraffic) {
+          const tp = trafficProfiles.get(tv.id);
+          if (!tp || !tp.targetPumpId) continue;
+          if (tp.fuelState === 'fueling') {
+            map.set(tp.targetPumpId, { vehicleId: tv.id, remainingSec: Math.max(1, tp.fuelTimerSec) });
+          } else if (tp.fuelState === 'entering') {
+            for (const st of track.gasStations) {
+              const pb = st.pumpBays.find((p) => p.id === tp.targetPumpId);
+              if (pb) {
+                const d = Math.hypot(tv.currPos.x - pb.position.x, tv.currPos.z - pb.position.z);
+                if (d < 16) {
+                  map.set(tp.targetPumpId, { vehicleId: tv.id, remainingSec: 10 });
+                }
+                break;
+              }
+            }
+          }
+        }
+        return map;
+      };
+
+      const evaluateFuelStationStatus = (): {
+        nearestStationDistM: number | null;
+        nearestPump: BuiltFuelPumpBay | null;
+        distToPump: number;
+        occupiedPumps: Map<string, { vehicleId: string; remainingSec: number }>;
+        status: FuelStationTelemetry | null;
+      } => {
+        const occupiedPumps = getOccupiedPumpsMap();
+        if (track.gasStations.length === 0) {
+          return {
+            nearestStationDistM: null,
+            nearestPump: null,
+            distToPump: Infinity,
+            occupiedPumps,
+            status: null,
+          };
+        }
+        let bestStationDist = Infinity;
+        let bestStation = track.gasStations[0];
+        let bestPump: BuiltFuelPumpBay | null = null;
+        let bestPumpDist = Infinity;
+
+        for (const st of track.gasStations) {
+          const sd = Math.hypot(
+            playerRuntime.currPos.x - st.center.x,
+            playerRuntime.currPos.z - st.center.z
+          );
+          if (sd < bestStationDist) {
+            bestStationDist = sd;
+            bestStation = st;
+          }
+
+          for (const pb of st.pumpBays) {
+            const pd = Math.hypot(
+              playerRuntime.currPos.x - pb.position.x,
+              playerRuntime.currPos.z - pb.position.z
+            );
+            if (pd < bestPumpDist) {
+              bestPumpDist = pd;
+              bestPump = pb;
+            }
+          }
+        }
+
+        const speedKmh = playerRuntime.speedMs * 3.6;
+        const speedOk = speedKmh < 4.5;
+        const gasTrafficMode = useSettingsStore.getState().gasTrafficMode;
+        const occ = bestPump ? occupiedPumps.get(bestPump.id) : undefined;
+        const occupiedByOther = Boolean(occ) && gasTrafficMode === 'wait';
+        const waitRemainingSec = occ ? Math.max(1, Math.ceil(occ.remainingSec)) : 0;
+
+        // Allow detecting the pump even while queued ~5-9m behind an actively fueling vehicle
+        const atPump =
+          bestPump !== null && (bestPumpDist < 4.5 || (occupiedByOther && bestPumpDist < 9.5));
+        const showStationHud = bestPump !== null && (bestPumpDist < 19.5 || bestStationDist < 26);
+
+        const stationForHud =
+          track.gasStations.find((s) => s.id === bestPump?.stationId) ?? bestStation;
+        const totalPumpsCount = stationForHud.pumpBays.length;
+        const openPumpsCount = stationForHud.pumpBays.filter((p) => !occupiedPumps.has(p.id)).length;
+
+        const gradeSpec = getFuelGradeSpec(selectedFuelGrade);
+        const cap = playerRuntime.physics.tankCapacityL;
+        const curLiters = (playerRuntime.fuel / 100) * cap;
+
+        return {
+          nearestStationDistM: Math.round(bestStationDist),
+          nearestPump: bestPump,
+          distToPump: bestPumpDist,
+          occupiedPumps,
+          status:
+            showStationHud && bestPump
+              ? {
+                  stationId: bestPump.stationId,
+                  stationName: bestPump.stationName,
+                  pumpLabel: bestPump.pumpLabel,
+                  distanceM: Math.round(bestPumpDist),
+                  atPump,
+                  speedOk,
+                  fuelPct: Math.round(playerRuntime.fuel),
+                  fuelLiters: +curLiters.toFixed(1),
+                  tankCapacityL: cap,
+                  isRefueling: isRefuelingActive,
+                  autoFillActive,
+                  selectedGrade: selectedFuelGrade,
+                  litersPumpedSession: +litersPumpedSession.toFixed(1),
+                  costSessionCoins,
+                  pricePerLiter: gradeSpec.pricePerLiter,
+                  playerCoins: usePlayerStore.getState().coins,
+                  tankFull: playerRuntime.fuel >= 99.95,
+                  occupiedByOther,
+                  waitRemainingSec,
+                  openPumpsCount,
+                  totalPumpsCount,
+                  gasTrafficMode,
+                }
+              : null,
+        };
+      };
+
       const emitTelemetry = () => {
         const activeRoadSamples = track.getRoadSamples(playerRuntime.currentRoadId);
         const pSample =
@@ -693,6 +910,7 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
         const upcomingJunction = jAhead ? `${jAhead.label} (${jAhead.distM}m)` : null;
 
         const parkEval = evaluateParkingStatus();
+        const fuelEval = evaluateFuelStationStatus();
 
         let activeObjective = 'Explore roads, junctions, roundabouts, and parking bays';
         let nextTargetDistM: number | null = parkEval.bay ? Math.round(parkEval.distanceM ?? 0) : null;
@@ -727,6 +945,14 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
             completed: completedBays.has(b.id),
             active: activeMode === 'parking_challenge' && idx === targetBayIdx,
           })),
+          ...track.gasStations.map((st) => ({
+            x: st.center.x,
+            z: st.center.z,
+            label: 'F',
+            type: 'fuel' as const,
+            completed: false,
+            active: fuelEval.status?.stationId === st.id,
+          })),
           ...track.explorationZones.map((z) => ({
             x: z.position.x,
             z: z.position.z,
@@ -747,17 +973,27 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
             : []),
         ];
 
+        const cap = playerRuntime.physics.tankCapacityL;
         useGameStore.getState().setTelemetry({
           speedKmh: Math.round(playerRuntime.speedMs * 3.6),
           rpm: Math.round(playerRuntime.rpm),
           maxRpm: 8200,
           gear: playerRuntime.gear,
           nitro: Math.round(playerRuntime.nitro),
+          fuelPct: Math.round(playerRuntime.fuel),
+          fuelLiters: +((playerRuntime.fuel / 100) * cap).toFixed(1),
+          tankCapacityL: cap,
+          lowFuel: playerRuntime.fuel <= 18,
+          outOfFuel: playerRuntime.outOfFuel,
+          nearestGasDistM: fuelEval.nearestStationDistM,
           isNitroActive: playerRuntime.isNitroActive,
           isDrifting: playerRuntime.isDrifting,
           isBraking: playerRuntime.isBraking,
           handbrakeActive: Boolean(heldKeys['Space'] || touchInputRef.current.handbrake),
           headlightsOn,
+          headlightMode,
+          wiperMode,
+          fuelDoorOpen,
           turnSignal,
           hornActive,
           elapsedMs: driveElapsedMs,
@@ -771,6 +1007,7 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
           nextTargetDistM,
           notification: activeNotification,
           parkingStatus: parkEval.status,
+          fuelStationStatus: fuelEval.status,
           parksCompleted: completedBays.size,
           totalParkBays: track.parkingBays.length,
           discoveredZonesCount: discoveredZones.size,
@@ -817,7 +1054,17 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
         }
 
         if (phase === 'paused' || phase === 'finished') {
+          for (const k of Object.keys(heldKeys)) heldKeys[k] = false;
+          tIn.left = false;
+          tIn.right = false;
+          tIn.throttle = false;
+          tIn.brake = false;
+          tIn.handbrake = false;
+          tIn.nitro = false;
+          tIn.horn = false;
+          tIn.fuelHold = false;
           soundEngine.setHorn(false);
+          soundEngine.setFuelingAudio(false);
           soundEngine.updateEngine(0.1, 0, 0, false, true, 0, false);
           renderer.render(scene, camera);
           return;
@@ -827,7 +1074,13 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
         if (pendingKeyEvents.toggleHeadlights || tIn.toggleHeadlightsReq !== lastHeadlightReq) {
           pendingKeyEvents.toggleHeadlights = false;
           lastHeadlightReq = tIn.toggleHeadlightsReq;
-          headlightsOn = !headlightsOn;
+          headlightMode = headlightMode === 'off' ? 'low' : headlightMode === 'low' ? 'high' : 'off';
+          headlightsOn = headlightMode !== 'off';
+        }
+        if (pendingKeyEvents.toggleWipers || tIn.toggleWipersReq !== lastWiperReq) {
+          pendingKeyEvents.toggleWipers = false;
+          lastWiperReq = tIn.toggleWipersReq;
+          wiperMode = wiperMode === 'off' ? 'slow' : wiperMode === 'slow' ? 'fast' : 'off';
         }
         if (pendingKeyEvents.toggleLeftSignal || tIn.toggleLeftSignalReq !== lastLeftSigReq) {
           pendingKeyEvents.toggleLeftSignal = false;
@@ -903,15 +1156,18 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
           const { shiftedGear } = stepVehiclePhysics(playerRuntime, playerInput, track, FIXED_DT);
           if (shiftedGear) soundEngine.playGearShift();
 
+          const liveGasMode = useSettingsStore.getState().gasTrafficMode;
           for (const tv of allTraffic) {
             const tProfile = trafficProfiles.get(tv.id)!;
             const tInCtrl = computeTrafficVehicleInput(
               tv,
               tProfile,
               allTraffic,
+              trafficProfiles,
               track,
               playerRuntime.currPos,
               hornActive,
+              liveGasMode,
               FIXED_DT
             );
             stepVehiclePhysics(tv, tInCtrl, track, FIXED_DT);
@@ -1005,7 +1261,7 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
             discoveredZones.add(zone.id);
             soundEngine.playUiClick(880);
             usePlayerStore.getState().awardLiveBonus(150, 60);
-            pushNotification(`Discovered ${zone.name}! +150 CR`);
+            pushNotification(`${zone.name} · +150 CR`, 2.4);
           }
         }
 
@@ -1020,7 +1276,7 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
             waypointsCompleted += 1;
             soundEngine.playUiClick(920);
             usePlayerStore.getState().awardLiveBonus(120, 45);
-            pushNotification(`${wp.name} reached! +120 CR`);
+            pushNotification(`+${120} CR`, 2.0);
 
             if (waypointsCompleted >= track.waypoints.length) {
               finishCurrentSession(true);
@@ -1033,6 +1289,166 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
 
         if (activeMode === 'free_roam' || activeMode === 'traffic_cruise') {
           syncMarkers();
+        }
+
+        // Gas Station Pump Refueling, Queue Occupancy & Low-Fuel Alert Logic
+        {
+          const fuelCheck = evaluateFuelStationStatus();
+          const occupiedByOther = Boolean(fuelCheck.status?.occupiedByOther);
+          const atPump = Boolean(fuelCheck.status?.atPump && fuelCheck.status?.speedOk && !occupiedByOther);
+          const pumpId = fuelCheck.nearestPump?.id ?? null;
+          atPumpForDoor = atPump;
+
+          // Handle grade selection
+          const requestedGrade = pendingKeyEvents.selectGrade ?? tIn.selectFuelGrade;
+          pendingKeyEvents.selectGrade = null;
+          tIn.selectFuelGrade = null;
+          if (requestedGrade && atPump && requestedGrade !== selectedFuelGrade) {
+            selectedFuelGrade = requestedGrade;
+            soundEngine.playUiClick(760);
+          }
+
+          // Handle auto-fill toggle (KeyG or HUD button) while docked at an available pump
+          const autoTogglePressed =
+            pendingKeyEvents.toggleAutoFuel || tIn.fuelAutoToggleReq !== lastFuelAutoReq;
+          pendingKeyEvents.toggleAutoFuel = false;
+          lastFuelAutoReq = tIn.fuelAutoToggleReq;
+          if (autoTogglePressed && atPump && playerRuntime.fuel < 99.95) {
+            autoFillActive = !autoFillActive;
+            soundEngine.playUiClick(autoFillActive ? 840 : 620);
+          }
+
+          // Handle emergency roadside fuel rescue (KeyG or HUD button) when stranded out of fuel
+          const emergencyPressed =
+            pendingKeyEvents.emergencyFuel || tIn.emergencyFuelReq !== lastEmergencyFuelReq;
+          pendingKeyEvents.emergencyFuel = false;
+          lastEmergencyFuelReq = tIn.emergencyFuelReq;
+          if (emergencyPressed && !atPump && !occupiedByOther && playerRuntime.outOfFuel) {
+            const pCoins = usePlayerStore.getState().coins;
+            if (pCoins >= 30) {
+              usePlayerStore.getState().spendCoins(30, true);
+            }
+            playerRuntime.fuel = 25;
+            playerRuntime.outOfFuel = false;
+            lowFuelChimePlayed = false;
+            soundEngine.playNozzleAttach();
+            pushNotification('Road Fuel +25%', 2.2);
+          }
+
+          if (!atPump || pumpId !== currentPumpId) {
+            if (isRefuelingActive) {
+              soundEngine.setFuelingAudio(false);
+              soundEngine.playNozzleShutoff();
+              usePlayerStore.getState().saveProfileSnapshot();
+            }
+            isRefuelingActive = false;
+            autoFillActive = false;
+            if (pumpId !== currentPumpId || (!atPump && !occupiedByOther)) {
+              litersPumpedSession = 0;
+              costSessionCoins = 0;
+              fuelCostAccum = 0;
+            }
+            currentPumpId = atPump ? pumpId : null;
+          }
+
+          if (atPump && playerRuntime.fuel < 99.95) {
+            const wantsPump = Boolean(heldKeys['KeyF'] || tIn.fuelHold || autoFillActive);
+            if (wantsPump) {
+              const gradeSpec = getFuelGradeSpec(selectedFuelGrade);
+              const cap = playerRuntime.physics.tankCapacityL;
+              const missingLiters = Math.max(0, (100 - playerRuntime.fuel) * 0.01 * cap);
+              const deltaLiters = Math.min(14.5 * dt, missingLiters);
+              const coinCost = deltaLiters * gradeSpec.pricePerLiter;
+              const pStore = usePlayerStore.getState();
+
+              // Allow complimentary starter emergency splash if player has 0 coins
+              let canPump = true;
+              fuelCostAccum += coinCost;
+              while (fuelCostAccum >= 1) {
+                if (pStore.coins >= 1) {
+                  pStore.spendCoins(1, false);
+                  costSessionCoins += 1;
+                  fuelCostAccum -= 1;
+                } else if (litersPumpedSession < 10) {
+                  fuelCostAccum -= 1;
+                } else {
+                  canPump = false;
+                  fuelCostAccum = 0;
+                  break;
+                }
+              }
+
+              if (canPump && deltaLiters > 0) {
+                if (!isRefuelingActive) {
+                  soundEngine.playNozzleAttach();
+                }
+                isRefuelingActive = true;
+                soundEngine.setFuelingAudio(true);
+
+                playerRuntime.fuel = Math.min(100, playerRuntime.fuel + (deltaLiters / cap) * 100);
+                playerRuntime.outOfFuel = false;
+                litersPumpedSession += deltaLiters;
+                if (playerRuntime.fuel > 25) lowFuelChimePlayed = false;
+
+                if (selectedFuelGrade === 'premium') {
+                  playerRuntime.nitro = Math.min(100, playerRuntime.nitro + 36 * dt);
+                }
+
+                if (playerRuntime.fuel >= 99.95) {
+                  playerRuntime.fuel = 100;
+                  isRefuelingActive = false;
+                  autoFillActive = false;
+                  soundEngine.setFuelingAudio(false);
+                  soundEngine.playNozzleShutoff();
+                  usePlayerStore.getState().saveProfileSnapshot();
+                  pushNotification(`Tank Full · +${litersPumpedSession.toFixed(1)}L`, 2.2);
+                }
+              } else {
+                if (isRefuelingActive) {
+                  soundEngine.setFuelingAudio(false);
+                  soundEngine.playNozzleShutoff();
+                  usePlayerStore.getState().saveProfileSnapshot();
+                }
+                isRefuelingActive = false;
+                autoFillActive = false;
+              }
+            } else {
+              if (isRefuelingActive) {
+                soundEngine.setFuelingAudio(false);
+                soundEngine.playNozzleShutoff();
+                usePlayerStore.getState().saveProfileSnapshot();
+              }
+              isRefuelingActive = false;
+            }
+          } else {
+            if (isRefuelingActive) {
+              soundEngine.setFuelingAudio(false);
+              soundEngine.playNozzleShutoff();
+              usePlayerStore.getState().saveProfileSnapshot();
+            }
+            isRefuelingActive = false;
+            autoFillActive = false;
+          }
+
+          // Update visual state of every pump bay (AI Occupied = Red, Player Ready = Cyan, Pumping = Green)
+          const visualStates = new Map<string, FuelPumpVisualState>();
+          for (const [occPumpId] of fuelCheck.occupiedPumps) {
+            visualStates.set(occPumpId, 'ai_occupied');
+          }
+          if (fuelCheck.distToPump < 24 && fuelCheck.nearestPump && !occupiedByOther) {
+            visualStates.set(
+              fuelCheck.nearestPump.id,
+              isRefuelingActive ? 'player_pumping' : 'player_ready'
+            );
+          }
+          track.updateFuelPumpVisuals(visualStates);
+
+          if (playerRuntime.fuel < 18 && !lowFuelChimePlayed) {
+            lowFuelChimePlayed = true;
+            soundEngine.playLowFuelChime();
+          } else if (playerRuntime.fuel > 26) {
+            lowFuelChimePlayed = false;
+          }
         }
 
         // Smooth interpolation alpha between previous & current physics tick
@@ -1053,12 +1469,58 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
           for (const spin of playerRig.wheelSpinPivots) {
             spin.rotation.x = -playerRuntime.wheelRotation;
           }
+          if (playerRig.steeringWheelPivot) {
+            playerRig.steeringWheelPivot.rotation.z = playerRuntime.steerVisual * 2.2;
+          }
 
-          playerRig.tailLightMaterial.emissiveIntensity = playerRuntime.isBraking ? 3.8 : headlightsOn ? 1.5 : 0.75;
-          playerRig.headlightMaterial.emissiveIntensity = headlightsOn ? 3.2 : 0.35;
+          // Windshield wipers animation (Off / Slow / Fast with auto-park)
+          if (wiperMode !== 'off') {
+            wiperPhase += dt * (wiperMode === 'fast' ? 6.4 : 3.4);
+            const targetSweep = Math.pow(0.5 - 0.5 * Math.cos(wiperPhase), 0.85) * 1.06;
+            wiperSweep = THREE.MathUtils.damp(wiperSweep, targetSweep, 18, dt);
+          } else {
+            wiperPhase = 0;
+            wiperSweep = THREE.MathUtils.damp(wiperSweep, 0, 10, dt);
+          }
+          for (const wp of playerRig.wiperPivots) {
+            wp.rotation.z = wiperSweep;
+          }
+
+          // Hinged fuel filler door swings open while docked & refueling at a pump
+          fuelDoorOpen = atPumpForDoor || isRefuelingActive;
+          fuelDoorAngle = THREE.MathUtils.damp(fuelDoorAngle, fuelDoorOpen ? 1.05 : 0, 9, dt);
+          if (playerRig.fuelDoorPivot) {
+            playerRig.fuelDoorPivot.rotation.y = fuelDoorAngle;
+          }
+
+          const isReversingVisual =
+            playerRuntime.forwardSpeedMs < -0.35 ||
+            (playerRuntime.gear === -1 && playerInput.brake > 0);
+          const isBrakingVisual =
+            playerRuntime.isBraking ||
+            playerInput.handbrake ||
+            (playerInput.brake > 0 && !isReversingVisual);
+
+          if (isBrakingVisual && playerRuntime.speedMs > 12) {
+            brakeHeat = Math.min(1, brakeHeat + dt * 0.9);
+          } else {
+            brakeHeat = Math.max(0, brakeHeat - dt * 0.35);
+          }
+          if (playerRig.rotorMaterial) {
+            playerRig.rotorMaterial.emissiveIntensity = brakeHeat * 1.45;
+          }
+
+          playerRig.tailLightMaterial.emissiveIntensity = headlightsOn ? 1.65 : 0.78;
+          playerRig.brakeLightMaterial.emissiveIntensity = isBrakingVisual ? 4.8 : 0.14;
+          playerRig.reverseLightMaterial.emissiveIntensity = isReversingVisual ? 3.4 : 0.10;
+          playerRig.headlightMaterial.emissiveIntensity =
+            headlightMode === 'high' ? 4.8 : headlightMode === 'low' ? 3.0 : 0.35;
           playerRig.drlMaterial.emissiveIntensity = headlightsOn ? 2.4 : 0.9;
           if (playerRig.headlightSpot) {
             playerRig.headlightSpot.visible = headlightsOn;
+            playerRig.headlightSpot.intensity = headlightMode === 'high' ? 16.5 : 9.5;
+            playerRig.headlightSpot.distance = headlightMode === 'high' ? 135 : 85;
+            playerRig.headlightSpot.angle = headlightMode === 'high' ? Math.PI / 4.0 : Math.PI / 5.0;
           }
 
           const leftOn = (turnSignal === 'left' || turnSignal === 'hazard') && blinkOn;
@@ -1130,8 +1592,10 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
         }
 
         // Update Two-Way Civilian Traffic Visual Rigs
+        const npcBlinkOn = Math.floor(elapsed * 2.2) % 2 === 0;
         for (const tv of allTraffic) {
           const rig = rigs.get(tv.id)!;
+          const tProf = trafficProfiles.get(tv.id);
           _interpPos.lerpVectors(tv.prevPos, tv.currPos, alpha);
           const interpHeading = lerpAngle(tv.prevHeading, tv.currHeading, alpha);
           rig.root.position.set(_interpPos.x, _interpPos.y + tv.suspensionOffset, _interpPos.z);
@@ -1143,8 +1607,19 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
           for (const spin of rig.wheelSpinPivots) {
             spin.rotation.x = -tv.wheelRotation;
           }
-          rig.tailLightMaterial.emissiveIntensity = tv.isBraking ? 3.5 : 1.2;
+          const isFuelingStop = tProf?.fuelState === 'fueling';
+          rig.tailLightMaterial.emissiveIntensity = trackSpec.isNight || isFuelingStop ? 1.6 : 0.9;
+          rig.brakeLightMaterial.emissiveIntensity = tv.isBraking || isFuelingStop ? 4.4 : 0.12;
+          rig.reverseLightMaterial.emissiveIntensity = 0.08;
           rig.headlightMaterial.emissiveIntensity = trackSpec.isNight ? 2.6 : 0.7;
+
+          const npcLeftSig =
+            (tProf?.fuelState === 'fueling' || tProf?.fuelState === 'exiting') && npcBlinkOn;
+          const npcRightSig =
+            (tProf?.fuelState === 'fueling' || tProf?.fuelState === 'entering') && npcBlinkOn;
+          rig.leftIndicatorMaterial.emissiveIntensity = npcLeftSig ? 3.5 : 0.12;
+          rig.rightIndicatorMaterial.emissiveIntensity = npcRightSig ? 3.5 : 0.12;
+
           rig.nitroFlames[0].visible = false;
           rig.nitroFlames[1].visible = false;
         }
@@ -1197,6 +1672,21 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
 
         playerRig.root.visible = camMode !== 'hood';
 
+        // Fade gas station canopy roof cleanly in Top view when driving underneath so car remains clearly visible
+        let underCanopyTopView = false;
+        if (camMode === 'top') {
+          for (let si = 0; si < track.gasStations.length; si++) {
+            const st = track.gasStations[si];
+            const dx = playerPos.x - st.center.x;
+            const dz = playerPos.z - st.center.z;
+            if (Math.hypot(dx, dz) < 18.5) {
+              underCanopyTopView = true;
+              break;
+            }
+          }
+        }
+        track.setGasCanopyOpacity?.(underCanopyTopView ? 0.22 : 1.0);
+
         if (camMode === 'hood') {
           const hoodEyeY = Math.max(1.16, playerCarSpec.physics.dimensions.height * 0.72);
           _camDesired.set(playerPos.x + _fwd.x * 0.72, playerPos.y + hoodEyeY, playerPos.z + _fwd.z * 0.72);
@@ -1208,13 +1698,12 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
           camera.position.copy(_camDesired);
           camera.lookAt(_camTarget);
         } else if (camMode === 'cockpit') {
-          const cowlHeight = Math.max(1.04, playerCarSpec.physics.dimensions.height * 0.88);
-          _camDesired.set(playerPos.x + _fwd.x * 0.32, playerPos.y + cowlHeight, playerPos.z + _fwd.z * 0.32);
-          _camTarget.set(
-            playerPos.x + _fwd.x * 24,
-            playerPos.y + cowlHeight - 0.14 + playerRuntime.roadSlopePitch * 12,
-            playerPos.z + _fwd.z * 24
-          );
+          playerRig.chassisGroup.updateMatrixWorld(true);
+          _camDesired.copy(playerRig.cockpitEyeLocal);
+          playerRig.chassisGroup.localToWorld(_camDesired);
+          _camTarget.copy(playerRig.cockpitLookLocal);
+          _camTarget.y += playerRuntime.roadSlopePitch * 8;
+          playerRig.chassisGroup.localToWorld(_camTarget);
           camera.position.copy(_camDesired);
           camera.lookAt(_camTarget);
         } else if (camMode === 'top') {
@@ -1260,6 +1749,12 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
             camMaxOffset = Math.max(camMaxOffset, camSample.nearJunctionRadius + 2.5);
           } else if (camSample.roadId === 'main' && track.bayMouthSegments.has(camSample.nearestIdx)) {
             camMaxOffset = camSample.roadWidth * 0.5 + 8.0;
+            for (let si = 0; si < track.gasStations.length; si++) {
+              const st = track.gasStations[si];
+              if (camSample.nearestIdx >= st.startIdx - 2 && camSample.nearestIdx <= st.endIdx + 2) {
+                camMaxOffset = Math.max(camMaxOffset, st.maxRightOffset + 6.5);
+              }
+            }
           }
           if (camSample.distToCenter > camMaxOffset) {
             const center = camRoadSamples[Math.min(camRoadSamples.length - 1, camSample.nearestIdx)].position;

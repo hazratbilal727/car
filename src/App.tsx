@@ -37,10 +37,15 @@ export default function App() {
     nitro: false,
     horn: false,
     toggleHeadlightsReq: 0,
+    toggleWipersReq: 0,
     toggleLeftSignalReq: 0,
     toggleRightSignalReq: 0,
     toggleHazardReq: 0,
     finishSessionReq: 0,
+    fuelHold: false,
+    fuelAutoToggleReq: 0,
+    selectFuelGrade: null,
+    emergencyFuelReq: 0,
   });
 
   useEffect(() => {

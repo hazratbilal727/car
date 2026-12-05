@@ -5,7 +5,7 @@ import { useGameStore } from '../../store/gameStore';
 import { usePlayerStore } from '../../store/playerStore';
 import { useSettingsStore } from '../../store/settingsStore';
 import { soundEngine } from '../../systems/audio/SoundEngine';
-import { QualityLevel, TrafficDensityId } from '../../types/game';
+import { GasTrafficMode, QualityLevel, TrafficDensityId } from '../../types/game';
 
 interface ModalWrapperProps {
   title: string;
@@ -254,6 +254,35 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                 }`}
               >
                 {d}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <div className="font-semibold text-white">Gas Station Traffic &amp; Waiting</div>
+            <div className="text-xs text-slate-400">Other cars refuel at pumps; wait in line or fill without waiting</div>
+          </div>
+          <div className="flex gap-1 bg-slate-900 p-1 rounded-lg border border-white/10">
+            {(
+              [
+                { id: 'wait', label: 'Wait' },
+                { id: 'nowait', label: 'No Wait' },
+                { id: 'off', label: 'Empty' },
+              ] as Array<{ id: GasTrafficMode; label: string }>
+            ).map((m) => (
+              <button
+                key={m.id}
+                onClick={() => {
+                  soundEngine.playUiClick(660);
+                  settings.updateSettings({ gasTrafficMode: m.id });
+                }}
+                className={`px-3 py-1 rounded-md text-xs font-semibold cursor-pointer ${
+                  settings.gasTrafficMode === m.id ? 'bg-amber-500 text-slate-950' : 'text-slate-300'
+                }`}
+              >
+                {m.label}
               </button>
             ))}
           </div>

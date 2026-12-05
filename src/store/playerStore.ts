@@ -198,6 +198,8 @@ export interface PlayerStore extends PlayerProfileState {
   claimDailyReward: () => { coins: number; xp: number; day: number } | null;
   claimMissionReward: (missionId: string) => boolean;
   awardLiveBonus: (coins: number, xp: number) => void;
+  spendCoins: (amount: number, persist?: boolean) => boolean;
+  saveProfileSnapshot: () => void;
   recordDriveResult: (result: DriveResultPayload) => {
     leveledUp: boolean;
     newLevel: number;
@@ -375,6 +377,22 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
     const state = get();
     const prog = applyXpAndLevel(state.coins, state.xp, state.level, coins, xp);
     set({ coins: prog.coins, xp: prog.xp, level: prog.level });
+    persistProfile(extractSnapshot(get()));
+  },
+
+  spendCoins: (amount, persist = true) => {
+    const cleanAmount = Math.max(0, Math.floor(amount));
+    if (cleanAmount === 0) return true;
+    const state = get();
+    if (state.coins < cleanAmount) return false;
+    set({ coins: state.coins - cleanAmount });
+    if (persist) {
+      persistProfile(extractSnapshot(get()));
+    }
+    return true;
+  },
+
+  saveProfileSnapshot: () => {
     persistProfile(extractSnapshot(get()));
   },
 

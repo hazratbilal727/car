@@ -330,11 +330,11 @@ function buildRoadRibbonMeshes(
     const vCoord = (i / Math.max(1, segTotal)) * (totalLength / 14);
 
     const rl = _tmp.copy(s.position).addScaledVector(s.right, -halfRoad);
-    roadVerts.push(rl.x, rl.y + 0.025, rl.z);
+    roadVerts.push(rl.x, rl.y + 0.02, rl.z);
     roadUvs.push(0, vCoord);
 
     const rr = _tmp.copy(s.position).addScaledVector(s.right, halfRoad);
-    roadVerts.push(rr.x, rr.y + 0.025, rr.z);
+    roadVerts.push(rr.x, rr.y + 0.02, rr.z);
     roadUvs.push(1, vCoord);
 
     const cColor = Math.floor(i / 2) % 2 === 0 ? colA : colB;
@@ -536,8 +536,8 @@ function buildBranchRiverBridges(
   });
 
   const halfRoad = roadWidth * 0.5;
-  const deckHalfTop = halfRoad + 1.85;
-  const deckHalfBot = halfRoad + 0.3;
+  const deckHalfTop = halfRoad + 2.45;
+  const deckHalfBot = halfRoad + 0.55;
   const railOffset = halfRoad + 1.95;
   const pierFootY = river.waterY - 4.2;
 
@@ -805,8 +805,8 @@ export function buildInterconnectedRoadNetwork(
     roughness: spec.isNight ? 0.58 : 0.86,
     metalness: spec.isNight ? 0.18 : 0.05,
     polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
+    polygonOffsetFactor: 1,
+    polygonOffsetUnits: 1,
   });
   const crosswalkTex = createCrosswalkTexture(renderer);
   const crosswalkMat = new THREE.MeshBasicMaterial({
@@ -1612,7 +1612,7 @@ export function buildInterconnectedRoadNetwork(
   const sampleTerrainFlattenY = (wx: number, wz: number): number | null => {
     const distC = Math.hypot(wx - roundaboutCenter.x, wz - roundaboutCenter.z);
     if (distC < outerRadius + 8) {
-      return roundaboutY - 0.34;
+      return roundaboutY - 0.38;
     }
 
     let bestD2 = Infinity;
@@ -1635,7 +1635,7 @@ export function buildInterconnectedRoadNetwork(
     if (bestD2 < bestCorridor * bestCorridor) {
       const rd = river ? distToRiverPts(wx, wz, river) : Infinity;
       const isBridge = river !== null && rd < river.halfWidth + 20 && bestY > river.waterY + 2.2;
-      if (!isBridge) return bestY - 0.34;
+      if (!isBridge) return bestY - 0.38;
     }
     return null;
   };

@@ -505,9 +505,11 @@ export function ShowroomCanvas({
       isSoftwareGl: refs.isSoftwareGl,
     });
 
-    // Illuminate showroom DRLs & tail signature subtly in the studio
+    // Illuminate showroom DRLs, OLED tail signature & brake optics in the studio
     rig.drlMaterial.emissiveIntensity = 1.65;
-    rig.tailLightMaterial.emissiveIntensity = 0.65;
+    rig.tailLightMaterial.emissiveIntensity = 1.35;
+    rig.brakeLightMaterial.emissiveIntensity = 2.25;
+    rig.reverseLightMaterial.emissiveIntensity = 0.25;
 
     if (isCarSwitch && dirSign !== 0) {
       refs.enterOffsetX = dirSign * 4.8;

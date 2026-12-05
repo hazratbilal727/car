@@ -19,6 +19,14 @@ export type QualityLevel = 'auto' | 'high' | 'medium' | 'low';
 
 export type TurnSignalState = 'off' | 'left' | 'right' | 'hazard';
 
+export type HeadlightMode = 'off' | 'low' | 'high';
+
+export type WiperMode = 'off' | 'slow' | 'fast';
+
+export type FuelGradeId = 'regular' | 'plus' | 'premium' | 'diesel';
+
+export type GasTrafficMode = 'wait' | 'nowait' | 'off';
+
 export type CarChassisStyle =
   | 'supercar'
   | 'formula'
@@ -158,17 +166,51 @@ export interface ParkingTelemetry {
   holdProgress: number; // 0..1
 }
 
+export interface FuelStationTelemetry {
+  stationId: string;
+  stationName: string;
+  pumpLabel: string;
+  distanceM: number;
+  atPump: boolean;
+  speedOk: boolean;
+  fuelPct: number;
+  fuelLiters: number;
+  tankCapacityL: number;
+  isRefueling: boolean;
+  autoFillActive: boolean;
+  selectedGrade: FuelGradeId;
+  litersPumpedSession: number;
+  costSessionCoins: number;
+  pricePerLiter: number;
+  playerCoins: number;
+  tankFull: boolean;
+  occupiedByOther: boolean;
+  waitRemainingSec: number;
+  openPumpsCount: number;
+  totalPumpsCount: number;
+  gasTrafficMode: GasTrafficMode;
+}
+
 export interface DriveTelemetry {
   speedKmh: number;
   rpm: number;
   maxRpm: number;
   gear: number; // -1 = R, 0 = N, 1..6
   nitro: number; // 0..100 (turbo boost reserve)
+  fuelPct: number; // 0..100
+  fuelLiters: number;
+  tankCapacityL: number;
+  lowFuel: boolean;
+  outOfFuel: boolean;
+  nearestGasDistM: number | null;
   isNitroActive: boolean;
   isDrifting: boolean;
   isBraking: boolean;
   handbrakeActive: boolean;
   headlightsOn: boolean;
+  headlightMode: HeadlightMode;
+  wiperMode: WiperMode;
+  fuelDoorOpen: boolean;
   turnSignal: TurnSignalState;
   hornActive: boolean;
   elapsedMs: number;
@@ -182,6 +224,7 @@ export interface DriveTelemetry {
   nextTargetDistM: number | null;
   notification: string | null;
   parkingStatus: ParkingTelemetry | null;
+  fuelStationStatus: FuelStationTelemetry | null;
   parksCompleted: number;
   totalParkBays: number;
   discoveredZonesCount: number;
@@ -200,7 +243,7 @@ export interface DriveTelemetry {
     x: number;
     z: number;
     label: string;
-    type: 'parking' | 'landmark' | 'waypoint';
+    type: 'parking' | 'landmark' | 'waypoint' | 'fuel';
     completed: boolean;
     active: boolean;
   }>;

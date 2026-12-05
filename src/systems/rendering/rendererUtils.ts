@@ -382,6 +382,305 @@ export function getSharedBrakeRotorTexture(renderer: THREE.WebGLRenderer): THREE
   return tex;
 }
 
+export interface CarWindowMaps {
+  map: THREE.CanvasTexture;
+  alphaMap: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+  transmissionMap: THREE.CanvasTexture;
+}
+
+let cachedCarWindowMaps: CarWindowMaps | null = null;
+export function getSharedCarWindowMaps(renderer: THREE.WebGLRenderer): CarWindowMaps {
+  if (cachedCarWindowMaps) return cachedCarWindowMaps;
+
+  const S = 512;
+  const makeC = () => {
+    const c = document.createElement('canvas');
+    c.width = S;
+    c.height = S;
+    return c;
+  };
+
+  const mapC = makeC();
+  const alphaC = makeC();
+  const roughC = makeC();
+  const transC = makeC();
+
+  const mCtx = mapC.getContext('2d')!;
+  const aCtx = alphaC.getContext('2d')!;
+  const rCtx = roughC.getContext('2d')!;
+  const tCtx = transC.getContext('2d')!;
+
+  // Base automotive acoustic laminated solar-tint glass
+  const glassGrad = mCtx.createLinearGradient(0, 0, S, 0);
+  glassGrad.addColorStop(0, '#2a5a6e');
+  glassGrad.addColorStop(0.32, '#224a5e');
+  glassGrad.addColorStop(0.72, '#1d4054');
+  glassGrad.addColorStop(1, '#19374a');
+  mCtx.fillStyle = glassGrad;
+  mCtx.fillRect(0, 0, S, S);
+
+  // Subtle architectural sheen gradient across glazing
+  mCtx.fillStyle = 'rgba(186, 230, 253, 0.08)';
+  mCtx.fillRect(0, 0, S, S);
+
+  // Clear viewing pane alpha (~0.20) & high physical transmission (~0.92), ultra-smooth roughness
+  aCtx.fillStyle = 'rgb(52,52,52)';
+  aCtx.fillRect(0, 0, S, S);
+  tCtx.fillStyle = 'rgb(236,236,236)';
+  tCtx.fillRect(0, 0, S, S);
+  rCtx.fillStyle = 'rgb(5,5,5)';
+  rCtx.fillRect(0, 0, S, S);
+
+  const paintFritRect = (x: number, y: number, w: number, h: number, alphaVal = 246) => {
+    mCtx.fillStyle = '#07090e';
+    mCtx.fillRect(x, y, w, h);
+    aCtx.fillStyle = `rgb(${alphaVal},${alphaVal},${alphaVal})`;
+    aCtx.fillRect(x, y, w, h);
+    tCtx.fillStyle = 'rgb(0,0,0)';
+    tCtx.fillRect(x, y, w, h);
+    rCtx.fillStyle = 'rgb(96,96,96)';
+    rCtx.fillRect(x, y, w, h);
+  };
+
+  const paintDotStripX = (xStart: number, xEnd: number, yStart: number, yEnd: number, reverse = false) => {
+    const step = 6;
+    for (let x = xStart; x < xEnd; x += step) {
+      const t = (x - xStart) / Math.max(1, xEnd - xStart);
+      const strength = reverse ? t : 1 - t;
+      const dotR = 0.8 + strength * 1.9;
+      for (let y = yStart; y < yEnd; y += step) {
+        mCtx.fillStyle = '#07090e';
+        mCtx.beginPath();
+        mCtx.arc(x + ((y / step) % 2) * 2.5, y, dotR, 0, Math.PI * 2);
+        mCtx.fill();
+
+        const a = Math.round(52 + strength * 188);
+        aCtx.fillStyle = `rgb(${a},${a},${a})`;
+        aCtx.beginPath();
+        aCtx.arc(x + ((y / step) % 2) * 2.5, y, dotR, 0, Math.PI * 2);
+        aCtx.fill();
+
+        const tr = Math.round(236 * (1 - strength * 0.9));
+        tCtx.fillStyle = `rgb(${tr},${tr},${tr})`;
+        tCtx.beginPath();
+        tCtx.arc(x + ((y / step) % 2) * 2.5, y, dotR, 0, Math.PI * 2);
+        tCtx.fill();
+      }
+    }
+  };
+
+  // U-spans: 0..154 = windshield, 154..368 = side windows, 368..512 = rear glass
+  // V-spans (rt = 0..1): beltlines near 0 & 512, cantrails near 148 & 364
+
+  // Windshield cowl frit + header sun-shade band + central mirror/ADAS sensor pad
+  paintFritRect(0, 0, 18, S, 248);
+  paintDotStripX(18, 30, 16, S - 16, false);
+
+  // Subtle top blue-smoke tint strip on upper windshield
+  mCtx.fillStyle = 'rgba(10, 25, 42, 0.55)';
+  mCtx.fillRect(126, 0, 28, S);
+  aCtx.fillStyle = 'rgb(112,112,112)';
+  aCtx.fillRect(126, 0, 28, S);
+  paintFritRect(142, 0, 14, S, 248);
+  paintDotStripX(128, 142, 16, S - 16, true);
+  // Central ADAS / mirror frit trapezoid on windshield top center
+  paintFritRect(114, 224, 34, 64, 248);
+
+  // Side window B-pillar & cantrail / beltline ceramic seals
+  paintFritRect(246, 0, 24, S, 248); // B-pillar glass divider
+  paintFritRect(0, 0, S, 18, 248); // Left beltline weatherstrip frit
+  paintFritRect(0, S - 18, S, 18, 248); // Right beltline weatherstrip frit
+  paintFritRect(0, 140, S, 20, 242); // Left roof cantrail frit
+  paintFritRect(0, S - 160, S, 20, 242); // Right roof cantrail frit
+
+  // Rear window perimeter ceramic frit + heated rear defroster filament lines
+  paintFritRect(366, 0, 16, S, 248);
+  paintFritRect(492, 0, 20, S, 248);
+  paintDotStripX(382, 394, 16, S - 16, false);
+  paintDotStripX(480, 492, 16, S - 16, true);
+
+  // Heated rear glass defroster copper lines (across side-to-side glass regions y=22..138 & y=374..490, and center y=164..348)
+  for (let x = 398; x <= 478; x += 8) {
+    mCtx.fillStyle = 'rgba(180, 83, 9, 0.62)';
+    mCtx.fillRect(x, 166, 1.5, 180);
+    aCtx.fillStyle = 'rgb(140,140,140)';
+    aCtx.fillRect(x, 166, 1.5, 180);
+  }
+  // Defroster vertical busbars
+  paintFritRect(396, 164, 3, 184, 210);
+  paintFritRect(477, 164, 3, 184, 210);
+
+  const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  const finish = (c: HTMLCanvasElement, isColor: boolean) => {
+    const tex = new THREE.CanvasTexture(c);
+    if (isColor) tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.anisotropy = maxAniso;
+    tex.userData.sharedTex = true;
+    return tex;
+  };
+
+  cachedCarWindowMaps = {
+    map: finish(mapC, true),
+    alphaMap: finish(alphaC, false),
+    roughnessMap: finish(roughC, false),
+    transmissionMap: finish(transC, false),
+  };
+  return cachedCarWindowMaps;
+}
+
+let cachedCockpitGaugeTex: THREE.CanvasTexture | null = null;
+export function getSharedCockpitGaugeTexture(renderer: THREE.WebGLRenderer): THREE.CanvasTexture {
+  if (cachedCockpitGaugeTex) return cachedCockpitGaugeTex;
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#050811';
+  ctx.fillRect(0, 0, 512, 128);
+  ctx.strokeStyle = '#1e293b';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(4, 4, 504, 120);
+
+  // Left OLED Tachometer dial
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = 10;
+  ctx.beginPath();
+  ctx.arc(92, 72, 44, Math.PI * 0.78, Math.PI * 2.22);
+  ctx.stroke();
+
+  const rpmGrad = ctx.createLinearGradient(44, 72, 140, 72);
+  rpmGrad.addColorStop(0, '#38bdf8');
+  rpmGrad.addColorStop(0.7, '#f59e0b');
+  rpmGrad.addColorStop(1, '#ef4444');
+  ctx.strokeStyle = rpmGrad;
+  ctx.lineWidth = 8;
+  ctx.beginPath();
+  ctx.arc(92, 72, 44, Math.PI * 0.82, Math.PI * 1.92);
+  ctx.stroke();
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 26px Chakra Petch, monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText('D1', 92, 72);
+  ctx.fillStyle = '#38bdf8';
+  ctx.font = 'bold 11px sans-serif';
+  ctx.fillText('RPM x1000', 92, 94);
+
+  // Center telemetry status bars (Temp / Fuel / Boost)
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(162, 16, 118, 96);
+  ctx.fillStyle = '#10b981';
+  ctx.fillRect(172, 32, 82, 10);
+  ctx.fillStyle = '#f59e0b';
+  ctx.fillRect(172, 58, 66, 10);
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillRect(172, 84, 92, 10);
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = 'bold 10px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('OIL', 172, 28);
+  ctx.fillText('FUEL', 172, 54);
+  ctx.fillText('BOOST', 172, 80);
+
+  // Right Infotainment GPS Navigation screen
+  ctx.fillStyle = '#0b1628';
+  ctx.fillRect(298, 14, 198, 100);
+  ctx.strokeStyle = '#1d4ed8';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(298, 14, 198, 100);
+
+  // Subtle street grid & highlighted cyan GPS path
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.20)';
+  ctx.lineWidth = 2;
+  for (let gx = 320; gx < 490; gx += 32) {
+    ctx.beginPath();
+    ctx.moveTo(gx, 16);
+    ctx.lineTo(gx, 112);
+    ctx.stroke();
+  }
+  for (let gy = 34; gy < 110; gy += 24) {
+    ctx.beginPath();
+    ctx.moveTo(300, gy);
+    ctx.lineTo(494, gy);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = '#38bdf8';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(324, 104);
+  ctx.lineTo(368, 72);
+  ctx.lineTo(426, 68);
+  ctx.lineTo(466, 28);
+  ctx.stroke();
+
+  ctx.fillStyle = '#f59e0b';
+  ctx.beginPath();
+  ctx.arc(368, 72, 5, 0, Math.PI * 2);
+  ctx.fill();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  tex.userData.sharedTex = true;
+  cachedCockpitGaugeTex = tex;
+  return tex;
+}
+
+let cachedPlateTex: THREE.CanvasTexture | null = null;
+export function getSharedLicensePlateTexture(renderer: THREE.WebGLRenderer): THREE.CanvasTexture {
+  if (cachedPlateTex) return cachedPlateTex;
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(0, 0, 256, 64);
+
+  // Outer anodized plate rim
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(2, 2, 252, 60);
+
+  // Left blue automotive registration band
+  ctx.fillStyle = '#1d4ed8';
+  ctx.fillRect(4, 4, 28, 56);
+  ctx.fillStyle = '#fde047';
+  ctx.font = 'bold 12px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('GT', 18, 28);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 10px sans-serif';
+  ctx.fillText('APX', 18, 46);
+
+  // Embossed dark plate characters
+  ctx.fillStyle = '#0f172a';
+  ctx.font = 'bold 34px Chakra Petch, monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('APX-2026', 142, 34);
+
+  // Corner mounting bolts
+  ctx.fillStyle = '#64748b';
+  for (const bx of [44, 240]) {
+    ctx.beginPath();
+    ctx.arc(bx, 12, 2.5, 0, Math.PI * 2);
+    ctx.arc(bx, 52, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  tex.userData.sharedTex = true;
+  cachedPlateTex = tex;
+  return tex;
+}
+
 export function createHighwayPortalTexture(
   renderer: THREE.WebGLRenderer,
   worldName: string,
@@ -493,21 +792,22 @@ export function createBuildingFacadeTexture(renderer: THREE.WebGLRenderer, isNig
   canvas.width = 256;
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = isNight ? '#0a101d' : '#334155';
+  // Neutral bright base allows per-instance colors to tint each building distinctly
+  ctx.fillStyle = isNight ? '#7c8ba1' : '#e5e9f0';
   ctx.fillRect(0, 0, 256, 512);
 
   for (let y = 14; y < 500; y += 24) {
     // Floor slab divider
-    ctx.fillStyle = isNight ? '#111827' : '#1e293b';
+    ctx.fillStyle = isNight ? '#334155' : '#94a3b8';
     ctx.fillRect(0, y - 4, 256, 3);
     for (let x = 14; x < 242; x += 26) {
       const lit = Math.random() > (isNight ? 0.30 : 0.56);
       if (isNight) {
         ctx.fillStyle = lit
-          ? Math.random() > 0.68 ? '#38bdf8' : '#fef08a'
-          : '#162033';
+          ? Math.random() > 0.65 ? '#7dd3fc' : '#fef08a'
+          : '#1e293b';
       } else {
-        ctx.fillStyle = lit ? '#bae6fd' : '#1e293b';
+        ctx.fillStyle = lit ? '#dbeafe' : '#334155';
       }
       ctx.fillRect(x, y, 16, 15);
     }
@@ -525,18 +825,18 @@ export function createHotelFacadeTexture(renderer: THREE.WebGLRenderer, isNight:
   canvas.width = 256;
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = isNight ? '#1e2436' : '#e2dcd3';
+  ctx.fillStyle = isNight ? '#828fa3' : '#f1ede6';
   ctx.fillRect(0, 0, 256, 512);
 
   for (let y = 16; y < 496; y += 34) {
     // Balcony ledge band
-    ctx.fillStyle = isNight ? '#2b334b' : '#cbd5e1';
+    ctx.fillStyle = isNight ? '#475569' : '#cbd5e1';
     ctx.fillRect(0, y + 18, 256, 6);
     for (let x = 16; x < 240; x += 38) {
       const lit = Math.random() > (isNight ? 0.28 : 0.45);
       ctx.fillStyle = isNight
-        ? lit ? '#fde68a' : '#111827'
-        : lit ? '#60a5fa' : '#334155';
+        ? lit ? '#fde68a' : '#1e293b'
+        : lit ? '#93c5fd' : '#334155';
       ctx.fillRect(x, y, 22, 18);
     }
   }
@@ -547,6 +847,360 @@ export function createHotelFacadeTexture(renderer: THREE.WebGLRenderer, isNight:
   tex.wrapT = THREE.RepeatWrapping;
   tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   return tex;
+}
+
+export function createApartmentFacadeTexture(renderer: THREE.WebGLRenderer, isNight: boolean): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d')!;
+  // Warm neutral stucco/masonry base for crisp per-instance residential tinting
+  ctx.fillStyle = isNight ? '#8492a6' : '#ebe6df';
+  ctx.fillRect(0, 0, 256, 512);
+
+  for (let y = 14; y < 496; y += 32) {
+    // Concrete balcony slab deck
+    ctx.fillStyle = isNight ? '#475569' : '#d6d3d1';
+    ctx.fillRect(0, y + 17, 256, 5);
+    // Subtle cornice shadow
+    ctx.fillStyle = isNight ? '#334155' : '#94a3b8';
+    ctx.fillRect(0, y + 22, 256, 2);
+
+    for (let x = 12; x < 244; x += 40) {
+      const lit = Math.random() > (isNight ? 0.32 : 0.48);
+      // Apartment window + sliding balcony door bay
+      ctx.fillStyle = isNight
+        ? lit
+          ? Math.random() > 0.35
+            ? '#fde68a'
+            : '#fed7aa'
+          : '#1e293b'
+        : lit
+          ? '#bfdbfe'
+          : '#334155';
+      ctx.fillRect(x, y, 26, 17);
+
+      // Vertical mullion frame
+      ctx.fillStyle = isNight ? '#475569' : '#f8fafc';
+      ctx.fillRect(x + 12, y, 2, 17);
+
+      // Balcony railing bars in front of lower half
+      ctx.fillStyle = isNight ? '#334155' : '#64748b';
+      ctx.fillRect(x - 2, y + 12, 30, 2);
+      for (let rx = x; rx <= x + 26; rx += 6) {
+        ctx.fillRect(rx, y + 12, 1, 6);
+      }
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  return tex;
+}
+
+export function createBusinessFacadeTexture(renderer: THREE.WebGLRenderer, isNight: boolean): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d')!;
+  // Clean bright architectural curtain-wall base
+  ctx.fillStyle = isNight ? '#6f829c' : '#e2e8f0';
+  ctx.fillRect(0, 0, 256, 512);
+
+  for (let y = 10; y < 502; y += 26) {
+    // Structural spandrel panel between office floors
+    ctx.fillStyle = isNight ? '#334155' : '#94a3b8';
+    ctx.fillRect(0, y + 18, 256, 6);
+
+    for (let x = 8; x < 248; x += 22) {
+      const lit = Math.random() > (isNight ? 0.28 : 0.42);
+      if (isNight) {
+        ctx.fillStyle = lit
+          ? Math.random() > 0.55
+            ? '#bae6fd'
+            : '#fef9c3'
+          : '#0f172a';
+      } else {
+        ctx.fillStyle = lit ? '#e0f2fe' : '#475569';
+      }
+      ctx.fillRect(x, y, 18, 18);
+    }
+  }
+
+  // Vertical structural aluminum mullions
+  ctx.fillStyle = isNight ? '#475569' : '#cbd5e1';
+  for (let x = 5; x < 256; x += 22) {
+    ctx.fillRect(x, 0, 2, 512);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  return tex;
+}
+
+export type FacadeStyle = 'tower' | 'hotel' | 'apartment' | 'business' | 'commercial';
+
+export interface FacadePbrMaps {
+  map: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+  metalnessMap: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+  emissiveMap: THREE.CanvasTexture;
+}
+
+export function createFacadePbrMaps(
+  renderer: THREE.WebGLRenderer,
+  isNight: boolean,
+  style: FacadeStyle
+): FacadePbrMaps {
+  const W = 512;
+  const H = 1024;
+
+  const makeCanvas = () => {
+    const c = document.createElement('canvas');
+    c.width = W;
+    c.height = H;
+    return c;
+  };
+
+  const mapCanvas = makeCanvas();
+  const roughCanvas = makeCanvas();
+  const metalCanvas = makeCanvas();
+  const bumpCanvas = makeCanvas();
+  const emCanvas = makeCanvas();
+
+  const mCtx = mapCanvas.getContext('2d')!;
+  const rCtx = roughCanvas.getContext('2d')!;
+  const mtCtx = metalCanvas.getContext('2d')!;
+  const bCtx = bumpCanvas.getContext('2d')!;
+  const eCtx = emCanvas.getContext('2d')!;
+
+  // Base wall values (neutral bright base in albedo so InstancedMesh.setColorAt tints cleanly)
+  const wallBase =
+    style === 'business' || style === 'tower'
+      ? isNight
+        ? '#73839b'
+        : '#dfe5ee'
+      : style === 'apartment'
+        ? isNight
+          ? '#8791a0'
+          : '#ece6dd'
+        : style === 'hotel'
+          ? isNight
+            ? '#848f9f'
+            : '#f0ece4'
+          : isNight
+            ? '#7c8798'
+            : '#e6e1d9';
+
+  mCtx.fillStyle = wallBase;
+  mCtx.fillRect(0, 0, W, H);
+
+  // Wall roughness: concrete/brick is matte (~0.84), curtain-wall metal panels slightly smoother (~0.52)
+  const wallRoughVal = style === 'business' ? 132 : style === 'tower' ? 158 : 216;
+  rCtx.fillStyle = `rgb(${wallRoughVal},${wallRoughVal},${wallRoughVal})`;
+  rCtx.fillRect(0, 0, W, H);
+
+  const wallMetalVal = style === 'business' ? 96 : style === 'tower' ? 68 : 10;
+  mtCtx.fillStyle = `rgb(${wallMetalVal},${wallMetalVal},${wallMetalVal})`;
+  mtCtx.fillRect(0, 0, W, H);
+
+  // Bump base height for outer wall face
+  bCtx.fillStyle = 'rgb(172,172,172)';
+  bCtx.fillRect(0, 0, W, H);
+
+  // Emissive base: pure black on all wall surfaces
+  eCtx.fillStyle = '#000000';
+  eCtx.fillRect(0, 0, W, H);
+
+  // Subtle realistic cladding / masonry / stone panel variation
+  if (style === 'apartment' || style === 'commercial' || style === 'hotel') {
+    for (let by = 0; by < H; by += 16) {
+      mCtx.fillStyle = 'rgba(15,23,42,0.045)';
+      mCtx.fillRect(0, by, W, 2);
+      bCtx.fillStyle = 'rgb(154,154,154)';
+      bCtx.fillRect(0, by, W, 1);
+      const offset = ((by / 16) % 2) * 24;
+      for (let bx = offset; bx < W; bx += 48) {
+        mCtx.fillStyle = Math.random() > 0.5 ? 'rgba(255,255,255,0.035)' : 'rgba(15,23,42,0.035)';
+        mCtx.fillRect(bx, by + 2, 46, 13);
+      }
+    }
+  } else {
+    // Curtain-wall architectural metal panel seams
+    for (let px = 0; px < W; px += 32) {
+      mCtx.fillStyle = 'rgba(15,23,42,0.08)';
+      mCtx.fillRect(px, 0, 2, H);
+      bCtx.fillStyle = 'rgb(190,190,190)';
+      bCtx.fillRect(px, 0, 3, H);
+      mtCtx.fillStyle = 'rgb(180,180,180)';
+      mtCtx.fillRect(px, 0, 3, H);
+    }
+  }
+
+  // Grid parameters per architectural style
+  const rowStep = style === 'apartment' ? 64 : style === 'hotel' ? 64 : style === 'business' ? 52 : style === 'commercial' ? 68 : 48;
+  const colStep = style === 'apartment' ? 64 : style === 'hotel' ? 64 : style === 'business' ? 42 : style === 'commercial' ? 64 : 42;
+  const winW = style === 'apartment' ? 44 : style === 'hotel' ? 42 : style === 'business' ? 34 : style === 'commercial' ? 44 : 30;
+  const winH = style === 'apartment' ? 36 : style === 'hotel' ? 38 : style === 'business' ? 36 : style === 'commercial' ? 40 : 30;
+  const padX = Math.floor((colStep - winW) * 0.5);
+
+  for (let y = 14; y < H - rowStep + 10; y += rowStep) {
+    // Horizontal concrete spandrel / cornice ledge across floor
+    mCtx.fillStyle = isNight ? '#334155' : '#cbd5e1';
+    mCtx.fillRect(0, y + winH + 6, W, 10);
+    mCtx.fillStyle = isNight ? '#1e293b' : '#94a3b8';
+    mCtx.fillRect(0, y + winH + 16, W, 3);
+    bCtx.fillStyle = 'rgb(225,225,225)';
+    bCtx.fillRect(0, y + winH + 6, W, 10);
+    rCtx.fillStyle = 'rgb(205,205,205)';
+    rCtx.fillRect(0, y + winH + 6, W, 12);
+
+    for (let x = padX; x < W - padX; x += colStep) {
+      // 1. Recessed outer window shadow reveal / dark aluminum casing
+      mCtx.fillStyle = isNight ? '#0f172a' : '#334155';
+      mCtx.fillRect(x - 3, y - 3, winW + 6, winH + 6);
+      bCtx.fillStyle = 'rgb(95,95,95)';
+      bCtx.fillRect(x - 3, y - 3, winW + 6, winH + 6);
+      rCtx.fillStyle = 'rgb(100,100,100)';
+      rCtx.fillRect(x - 3, y - 3, winW + 6, winH + 6);
+      mtCtx.fillStyle = 'rgb(168,168,168)';
+      mtCtx.fillRect(x - 3, y - 3, winW + 6, winH + 6);
+
+      // 2. Real glass pane (mirror-smooth roughness & metallic sky-reflection + interior depth gradient)
+      const litChance = isNight ? 0.62 : 0.42;
+      const isLit = Math.random() < litChance;
+      const roomTone = Math.random();
+
+      const paneGrad = mCtx.createLinearGradient(x, y, x, y + winH);
+      if (isNight) {
+        if (isLit) {
+          const topCol = roomTone > 0.6 ? '#7dd3fc' : roomTone > 0.25 ? '#fde68a' : '#fed7aa';
+          const botCol = roomTone > 0.6 ? '#0284c7' : '#d97706';
+          paneGrad.addColorStop(0, topCol);
+          paneGrad.addColorStop(1, botCol);
+        } else {
+          paneGrad.addColorStop(0, '#1e293b');
+          paneGrad.addColorStop(1, '#090d16');
+        }
+      } else {
+        if (isLit) {
+          paneGrad.addColorStop(0, style === 'business' || style === 'tower' ? '#e0f2fe' : '#bae6fd');
+          paneGrad.addColorStop(0.55, '#60a5fa');
+          paneGrad.addColorStop(1, '#1e3a5f');
+        } else {
+          paneGrad.addColorStop(0, '#64748b');
+          paneGrad.addColorStop(0.5, '#334155');
+          paneGrad.addColorStop(1, '#0f172a');
+        }
+      }
+      mCtx.fillStyle = paneGrad;
+      mCtx.fillRect(x, y, winW, winH);
+
+      // Diagonal crisp sky reflection gleam inside glass pane
+      mCtx.fillStyle = isNight ? 'rgba(186,230,253,0.12)' : 'rgba(255,255,255,0.24)';
+      mCtx.beginPath();
+      mCtx.moveTo(x + 2, y + 2);
+      mCtx.lineTo(x + winW * 0.55, y + 2);
+      mCtx.lineTo(x + 2, y + winH * 0.65);
+      mCtx.closePath();
+      mCtx.fill();
+
+      // Interior blinds / ceiling silhouette in upper third of pane
+      if (Math.random() > 0.35) {
+        const blindH = Math.floor(winH * (0.22 + Math.random() * 0.25));
+        mCtx.fillStyle = isNight ? 'rgba(15,23,42,0.42)' : 'rgba(248,250,252,0.26)';
+        mCtx.fillRect(x, y, winW, blindH);
+        for (let sl = y + 3; sl < y + blindH; sl += 4) {
+          mCtx.fillStyle = 'rgba(15,23,42,0.2)';
+          mCtx.fillRect(x, sl, winW, 1);
+        }
+      }
+
+      // Glass PBR channels: very low roughness (mirror sheen) + reflective metalness + recessed bump
+      const glassRough = 14 + Math.floor(Math.random() * 14);
+      rCtx.fillStyle = `rgb(${glassRough},${glassRough},${glassRough})`;
+      rCtx.fillRect(x, y, winW, winH);
+
+      const glassMetal = style === 'business' || style === 'tower' ? 184 : 148;
+      mtCtx.fillStyle = `rgb(${glassMetal},${glassMetal},${glassMetal})`;
+      mtCtx.fillRect(x, y, winW, winH);
+
+      bCtx.fillStyle = 'rgb(42,42,42)';
+      bCtx.fillRect(x, y, winW, winH);
+
+      // Night emissive interior glow (with blinds/mullion mask over top)
+      if (isNight && isLit) {
+        const eGrad = eCtx.createLinearGradient(x, y, x, y + winH);
+        const warmA = roomTone > 0.65 ? '#bae6fd' : roomTone > 0.25 ? '#fde68a' : '#fdba74';
+        const warmB = roomTone > 0.65 ? '#38bdf8' : '#f59e0b';
+        eGrad.addColorStop(0, warmA);
+        eGrad.addColorStop(1, warmB);
+        eCtx.fillStyle = eGrad;
+        eCtx.fillRect(x + 1, y + 1, winW - 2, winH - 2);
+      }
+
+      // 3. Real inner window mullions & transom cross-bars (matte aluminum / white casing)
+      const mullColor = style === 'apartment' || style === 'commercial' ? '#e2e8f0' : '#475569';
+      mCtx.fillStyle = mullColor;
+      const midX = x + Math.floor(winW * 0.5) - 1;
+      mCtx.fillRect(midX, y, 2, winH);
+      eCtx.fillStyle = '#000000';
+      eCtx.fillRect(midX, y, 2, winH);
+      rCtx.fillStyle = 'rgb(110,110,110)';
+      rCtx.fillRect(midX, y, 2, winH);
+      bCtx.fillStyle = 'rgb(142,142,142)';
+      bCtx.fillRect(midX, y, 2, winH);
+
+      if (style !== 'business') {
+        const transY = y + Math.floor(winH * 0.44);
+        mCtx.fillRect(x, transY, winW, 2);
+        eCtx.fillRect(x, transY, winW, 2);
+        rCtx.fillRect(x, transY, winW, 2);
+        bCtx.fillRect(x, transY, winW, 2);
+      }
+
+      // 4. Projecting window sill below each window + apartment balcony rail
+      mCtx.fillStyle = isNight ? '#64748b' : '#f1f5f9';
+      mCtx.fillRect(x - 4, y + winH + 1, winW + 8, 4);
+      bCtx.fillStyle = 'rgb(245,245,245)';
+      bCtx.fillRect(x - 4, y + winH + 1, winW + 8, 4);
+      rCtx.fillStyle = 'rgb(175,175,175)';
+      rCtx.fillRect(x - 4, y + winH + 1, winW + 8, 4);
+
+      if (style === 'apartment') {
+        mCtx.fillStyle = isNight ? '#1e293b' : '#475569';
+        mCtx.fillRect(x - 4, y + winH - 11, winW + 8, 2);
+        for (let rx = x - 2; rx <= x + winW + 2; rx += 7) {
+          mCtx.fillRect(rx, y + winH - 11, 2, 12);
+        }
+      }
+    }
+  }
+
+  const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  const finishTex = (canvas: HTMLCanvasElement, isColor: boolean) => {
+    const tex = new THREE.CanvasTexture(canvas);
+    if (isColor) tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.anisotropy = maxAniso;
+    return tex;
+  };
+
+  return {
+    map: finishTex(mapCanvas, true),
+    roughnessMap: finishTex(roughCanvas, false),
+    metalnessMap: finishTex(metalCanvas, false),
+    bumpMap: finishTex(bumpCanvas, false),
+    emissiveMap: finishTex(emCanvas, true),
+  };
 }
 
 export function createAwningTexture(renderer: THREE.WebGLRenderer): THREE.CanvasTexture {
@@ -564,6 +1218,241 @@ export function createAwningTexture(renderer: THREE.WebGLRenderer): THREE.Canvas
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+  return tex;
+}
+
+export function createGasStationSignTexture(renderer: THREE.WebGLRenderer, isNight: boolean): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = isNight ? '#0b1220' : '#0f172a';
+  ctx.fillRect(0, 0, 256, 512);
+
+  // Outer red/amber steel frame border
+  ctx.strokeStyle = '#ef4444';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(8, 8, 240, 496);
+
+  // Top brand header
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(14, 14, 228, 128);
+  ctx.fillStyle = '#f59e0b';
+  ctx.fillRect(14, 130, 228, 12);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 42px Chakra Petch, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('APEX FUEL', 128, 72);
+  ctx.fillStyle = '#fef08a';
+  ctx.font = 'bold 20px Plus Jakarta Sans, sans-serif';
+  ctx.fillText('OPEN 24 HOURS', 128, 110);
+
+  // Digital LED Price Rows
+  const rows = [
+    { grade: '87 REG', price: '3.49', color: '#facc15', badge: '#ca8a04' },
+    { grade: '89 PLUS', price: '3.89', color: '#60a5fa', badge: '#2563eb' },
+    { grade: '93 PREM', price: '4.29', color: '#f87171', badge: '#dc2626' },
+    { grade: 'DIESEL', price: '3.99', color: '#4ade80', badge: '#16a34a' },
+  ];
+
+  rows.forEach((row, idx) => {
+    const y = 166 + idx * 80;
+    ctx.fillStyle = '#111827';
+    ctx.fillRect(20, y, 216, 66);
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(20, y, 216, 66);
+
+    // Grade pill tag
+    ctx.fillStyle = row.badge;
+    ctx.fillRect(26, y + 10, 88, 46);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 20px Chakra Petch, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(row.grade, 70, y + 40);
+
+    // Digital LED Price
+    ctx.fillStyle = row.color;
+    ctx.font = 'bold 34px monospace';
+    ctx.textAlign = 'right';
+    ctx.fillText(`$${row.price}`, 224, y + 44);
+  });
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  return tex;
+}
+
+export function createGasCanopyFasciaTexture(renderer: THREE.WebGLRenderer, isNight: boolean): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = isNight ? '#b91c1c' : '#dc2626';
+  ctx.fillRect(0, 0, 1024, 128);
+
+  // Amber racing stripe + white lower pin
+  ctx.fillStyle = '#f59e0b';
+  ctx.fillRect(0, 96, 1024, 16);
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(0, 114, 1024, 14);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 54px Chakra Petch, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('APEX FUEL   ·   24H FILLING STATION', 512, 50);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  return tex;
+}
+
+export function createGasPumpFaceTexture(renderer: THREE.WebGLRenderer, isNight: boolean): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d')!;
+
+  // Brushed metallic upper bezel + dark instrument face
+  ctx.fillStyle = '#e2e8f0';
+  ctx.fillRect(0, 0, 256, 512);
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(14, 18, 228, 300);
+
+  // Top Header Banner
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(20, 24, 216, 40);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 22px Chakra Petch, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('APEX DISPENSER', 128, 52);
+
+  // LCD Sale & Liters Screens
+  ctx.fillStyle = isNight ? '#052e16' : '#14532d';
+  ctx.fillRect(24, 74, 208, 50);
+  ctx.fillRect(24, 132, 208, 44);
+  ctx.strokeStyle = '#334155';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(24, 74, 208, 50);
+  ctx.strokeRect(24, 132, 208, 44);
+
+  ctx.fillStyle = '#86efac';
+  ctx.font = 'bold 11px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('THIS SALE', 32, 90);
+  ctx.fillText('LITERS', 32, 146);
+
+  ctx.fillStyle = '#bbf7d0';
+  ctx.font = 'bold 26px monospace';
+  ctx.textAlign = 'right';
+  ctx.fillText('$ 00.00', 222, 114);
+  ctx.fillText('00.00 L', 222, 168);
+
+  // Card reader & numeric keypad
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(24, 184, 102, 54);
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillRect(32, 192, 86, 20);
+  ctx.fillStyle = '#0f172a';
+  ctx.font = 'bold 10px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('PAY HERE', 75, 206);
+
+  // Keypad dots
+  ctx.fillStyle = '#94a3b8';
+  for (let r = 0; r < 3; r++) {
+    for (let c = 0; c < 3; c++) {
+      ctx.fillRect(142 + c * 26, 186 + r * 16, 18, 11);
+    }
+  }
+
+  // 4 Octane Selector Buttons
+  const grades = [
+    { t: '87', sub: 'REG', col: '#eab308' },
+    { t: '89', sub: 'PLUS', col: '#3b82f6' },
+    { t: '93', sub: 'PREM', col: '#ef4444' },
+    { t: 'D2', sub: 'DSL', col: '#10b981' },
+  ];
+  grades.forEach((g, idx) => {
+    const bx = 22 + idx * 54;
+    ctx.fillStyle = g.col;
+    ctx.fillRect(bx, 248, 48, 58);
+    ctx.strokeStyle = '#f8fafc';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(bx, 248, 48, 58);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 22px Chakra Petch, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(g.t, bx + 24, 276);
+    ctx.font = 'bold 10px sans-serif';
+    ctx.fillText(g.sub, bx + 24, 296);
+  });
+
+  // Lower branded cabinet panel
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(14, 330, 228, 168);
+  ctx.fillStyle = '#f59e0b';
+  ctx.fillRect(14, 330, 228, 18);
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 24px Chakra Petch, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('UNLEADED / DIESEL', 128, 412);
+  ctx.font = '600 14px Plus Jakarta Sans, sans-serif';
+  ctx.fillStyle = '#fef3c7';
+  ctx.fillText('STOP ENGINE BEFORE FUELING', 128, 448);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  return tex;
+}
+
+export function createRoadFuelStencilTexture(renderer: THREE.WebGLRenderer): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, 256, 512);
+
+  ctx.fillStyle = 'rgba(217, 119, 6, 0.90)';
+  ctx.fillRect(18, 18, 220, 476);
+  ctx.strokeStyle = 'rgba(254, 243, 199, 0.95)';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(24, 24, 208, 464);
+
+  // Minimal gas pump silhouette icon
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(88, 86, 72, 108);
+  ctx.fillStyle = '#d97706';
+  ctx.fillRect(102, 100, 44, 34);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(78, 194, 92, 14);
+  ctx.fillRect(160, 108, 16, 62);
+
+  ctx.fillStyle = '#fef08a';
+  ctx.font = 'bold 46px Chakra Petch, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('GAS', 128, 286);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 34px Chakra Petch, sans-serif';
+  ctx.fillText('STATION', 128, 342);
+
+  ctx.fillStyle = '#fef08a';
+  ctx.font = 'bold 52px sans-serif';
+  ctx.fillText('↗', 128, 424);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   return tex;
 }
 
@@ -871,11 +1760,15 @@ export function disposeObjectTree(root: THREE.Object3D) {
       for (const m of mats) {
         if (m.userData?.sharedMat || disposedMats.has(m)) continue;
         disposedMats.add(m);
-        const std = m as THREE.MeshStandardMaterial;
+        const std = m as THREE.MeshPhysicalMaterial;
         if (std.map && !std.map.userData?.sharedTex) std.map.dispose();
+        if (std.alphaMap && !std.alphaMap.userData?.sharedTex) std.alphaMap.dispose();
+        if (std.transmissionMap && !std.transmissionMap.userData?.sharedTex) std.transmissionMap.dispose();
         if (std.bumpMap && !std.bumpMap.userData?.sharedTex) std.bumpMap.dispose();
         if (std.normalMap && !std.normalMap.userData?.sharedTex) std.normalMap.dispose();
         if (std.roughnessMap && !std.roughnessMap.userData?.sharedTex) std.roughnessMap.dispose();
+        if (std.metalnessMap && !std.metalnessMap.userData?.sharedTex) std.metalnessMap.dispose();
+        if (std.emissiveMap && !std.emissiveMap.userData?.sharedTex) std.emissiveMap.dispose();
         std.dispose();
       }
     }

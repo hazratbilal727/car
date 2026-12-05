@@ -11,6 +11,7 @@ interface PauseMenuProps {
 export function PauseMenu({ onOpenSettings, onFinishAndSave }: PauseMenuProps) {
   const resumeDrive = useGameStore((s) => s.resumeDrive);
   const restartDrive = useGameStore((s) => s.restartDrive);
+  const requestVehicleReset = useGameStore((s) => s.requestVehicleReset);
   const setScreen = useGameStore((s) => s.setScreen);
   const cameraMode = useSettingsStore((s) => s.cameraMode);
   const cycleCameraMode = useSettingsStore((s) => s.cycleCameraMode);
@@ -32,6 +33,18 @@ export function PauseMenu({ onOpenSettings, onFinishAndSave }: PauseMenuProps) {
         >
           <Play className="w-4 h-4 fill-current" />
           <span>Resume Driving</span>
+        </button>
+
+        <button
+          onClick={() => {
+            soundEngine.playUiClick(520);
+            requestVehicleReset();
+            resumeDrive();
+          }}
+          className="w-full flex items-center justify-center gap-2 bg-white/5 hover:bg-white/10 border border-white/10 text-amber-300 font-semibold text-sm py-2.5 rounded-lg cursor-pointer"
+        >
+          <RotateCcw className="w-4 h-4" />
+          <span>Reset Car to Road (R)</span>
         </button>
 
         <button
@@ -88,6 +101,10 @@ export function PauseMenu({ onOpenSettings, onFinishAndSave }: PauseMenuProps) {
           <Home className="w-4 h-4" />
           <span>Return to Menu</span>
         </button>
+
+        <div className="pt-2 border-t border-white/10 text-[11px] text-slate-400 text-center leading-relaxed">
+          WASD/Arrows Drive · Space Brake · Shift Boost · C Cam · F/G Fuel · L Lights · V Wipers · Q/E/X Signals · H Horn · R Reset
+        </div>
       </div>
     </div>
   );
