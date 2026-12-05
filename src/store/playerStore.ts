@@ -11,6 +11,7 @@ import {
 
 const STORAGE_KEY = 'car_simulator_save_v1';
 const LEGACY_STORAGE_KEY = 'apex_velocity_save_v1';
+const SPIDER_DEFAULT_MIGRATION_KEY = 'car_sim_spider_default_v1';
 
 export interface PlayerProfileState {
   driverName: string;
@@ -43,12 +44,13 @@ export interface PlayerProfileState {
 function buildDefaultCarConfigs(): Record<string, CarCustomization> {
   const configs: Record<string, CarCustomization> = {};
   for (const car of CAR_SPECS) {
+    const isSpider = car.id === 'ferrari_458_spider';
     configs[car.id] = {
       paintColor: car.defaultColor,
       paintFinish: 'metallic',
       rimStyle: car.defaultRimStyle,
-      rimColor: '#cbd5e1',
-      caliperColor: '#ef4444',
+      rimColor: isSpider ? '#e2e8f0' : '#cbd5e1',
+      caliperColor: isSpider ? '#cbd5e1' : '#ef4444',
       spoiler: car.defaultSpoiler,
       upgrades: {
         engine: 1,
@@ -67,9 +69,9 @@ const INITIAL_PROFILE: PlayerProfileState = {
   coins: 2500,
   xp: 0,
   level: 1,
-  selectedCarId: 'apex_gt',
+  selectedCarId: 'ferrari_458_spider',
   selectedTrackId: 'modern_city',
-  unlockedCars: ['apex_gt'],
+  unlockedCars: ['ferrari_458_spider', 'apex_gt'],
   unlockedTracks: ['modern_city', 'coastal_highway', 'river_canyon'],
   carConfigs: buildDefaultCarConfigs(),
   dailyReward: {
@@ -101,7 +103,10 @@ function loadSavedProfile(): PlayerProfileState {
     const raw =
       window.localStorage.getItem(STORAGE_KEY) ??
       window.localStorage.getItem(LEGACY_STORAGE_KEY);
-    if (!raw) return INITIAL_PROFILE;
+    if (!raw) {
+      window.localStorage.setItem(SPIDER_DEFAULT_MIGRATION_KEY, '1');
+      return INITIAL_PROFILE;
+    }
     const parsed = JSON.parse(raw) as Partial<PlayerProfileState> & {
       stats?: Partial<PlayerProfileState['stats']> & { totalRaces?: number };
     };
@@ -113,8 +118,10 @@ function loadSavedProfile(): PlayerProfileState {
       parsed.selectedTrackId && validTrackIds.has(parsed.selectedTrackId)
         ? parsed.selectedTrackId
         : INITIAL_PROFILE.selectedTrackId;
-    const safeSelectedCarId =
-      parsed.selectedCarId && validCarIds.has(parsed.selectedCarId)
+    const needsSpiderMigration = !window.localStorage.getItem(SPIDER_DEFAULT_MIGRATION_KEY);
+    const safeSelectedCarId = needsSpiderMigration
+      ? 'ferrari_458_spider'
+      : parsed.selectedCarId && validCarIds.has(parsed.selectedCarId)
         ? parsed.selectedCarId
         : INITIAL_PROFILE.selectedCarId;
     const cleanDriverName =
@@ -122,7 +129,7 @@ function loadSavedProfile(): PlayerProfileState {
         ? parsed.driverName
         : INITIAL_PROFILE.driverName;
 
-    return {
+    const loaded: PlayerProfileState = {
       ...INITIAL_PROFILE,
       driverName: cleanDriverName,
       avatarColor: parsed.avatarColor ?? INITIAL_PROFILE.avatarColor,
@@ -165,6 +172,11 @@ function loadSavedProfile(): PlayerProfileState {
         ...(parsed.dailyReward ?? {}),
       },
     };
+    if (needsSpiderMigration) {
+      window.localStorage.setItem(SPIDER_DEFAULT_MIGRATION_KEY, '1');
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(loaded));
+    }
+    return loaded;
   } catch (err) {
     console.warn('Failed to parse saved player profile, using defaults:', err);
     return INITIAL_PROFILE;

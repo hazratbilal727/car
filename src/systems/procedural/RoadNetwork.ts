@@ -105,7 +105,8 @@ export interface BuiltRoadNetwork {
     mainSamples: RoadSample[],
     mainRoadWidth: number,
     hintIdx?: number,
-    hintRoadId?: string
+    hintRoadId?: string,
+    lockToHintRoad?: boolean
   ) => RoadHeightHit;
   getNearestJunctionAhead: (
     x: number,
@@ -187,15 +188,47 @@ function chordClearanceFromLoop(
   anchorIdx: number
 ): number {
   let minD2 = Infinity;
-  const steps = 10;
+  const steps = 12;
   for (let s = 2; s <= steps - 2; s++) {
     const t = s / steps;
     const px = THREE.MathUtils.lerp(ax, bx, t);
     const pz = THREE.MathUtils.lerp(az, bz, t);
-    const d2 = minDistSqToSamples(px, pz, mainSamples, anchorIdx, 22);
+    const d2 = minDistSqToSamples(px, pz, mainSamples, anchorIdx, 26);
     if (d2 < minD2) minD2 = d2;
   }
   return Math.sqrt(minD2);
+}
+
+function isInteriorChainClear(
+  candidateSamples: RoadSample[],
+  mainSamples: RoadSample[],
+  existingRoads: RoadSegmentChain[],
+  existingRoundabouts: RoundaboutData[],
+  minMainClear = 18,
+  minBranchClear = 19,
+  endTrim = 4
+): boolean {
+  const n = candidateSamples.length;
+  if (n <= endTrim * 2 + 2) return false;
+  const minMainD2 = minMainClear * minMainClear;
+  const minBranchD2 = minBranchClear * minBranchClear;
+
+  for (let i = endTrim; i < n - endTrim; i += 2) {
+    const p = candidateSamples[i].position;
+    if (minDistSqToSamples(p.x, p.z, mainSamples) < minMainD2) return false;
+    for (const er of existingRoads) {
+      for (let j = 0; j < er.samples.length; j += 2) {
+        const ep = er.samples[j].position;
+        const d2 = (p.x - ep.x) * (p.x - ep.x) + (p.z - ep.z) * (p.z - ep.z);
+        if (d2 < minBranchD2) return false;
+      }
+    }
+    for (const rb of existingRoundabouts) {
+      const drb = Math.hypot(p.x - rb.center.x, p.z - rb.center.z);
+      if (drb < rb.outerRadius + 10) return false;
+    }
+  }
+  return true;
 }
 
 function circularSampleDiff(a: number, b: number, n: number): number {
@@ -243,20 +276,17 @@ function sampleFromCurve(
   return { samples, totalLength };
 }
 
-function applyRiverElevationArch(
-  pts: THREE.Vector3[],
-  river: RiverLike | null
-): void {
+function applyRiverElevationArch(pts: THREE.Vector3[], river: RiverLike | null): void {
   if (!river) return;
   const dense = new THREE.CatmullRomCurve3(pts, false, 'catmullrom', 0.4);
-  const steps = 40;
+  const steps = 48;
   let crossMinT = 1;
   let crossMaxT = 0;
   let hitsRiver = false;
   for (let i = 0; i <= steps; i++) {
     const t = i / steps;
     const p = dense.getPointAt(t);
-    if (distToRiverPts(p.x, p.z, river) < river.halfWidth + 14) {
+    if (distToRiverPts(p.x, p.z, river) < river.halfWidth + 16) {
       hitsRiver = true;
       crossMinT = Math.min(crossMinT, t);
       crossMaxT = Math.max(crossMaxT, t);
@@ -266,7 +296,7 @@ function applyRiverElevationArch(
 
   const midT = (crossMinT + crossMaxT) * 0.5;
   const spanHalf = Math.max(0.24, (crossMaxT - crossMinT) * 0.5 + 0.16);
-  const deckY = river.waterY + 6.4;
+  const deckY = river.waterY + 6.6;
 
   for (let i = 1; i < pts.length - 1; i++) {
     const t = i / (pts.length - 1);
@@ -612,6 +642,89 @@ function buildBranchRiverBridges(
   }
 }
 
+function buildRoundaboutIslandDecor(
+  group: THREE.Group,
+  spec: TrackSpec,
+  center: THREE.Vector3,
+  y: number,
+  innerRadius: number,
+  treeCount: number,
+  spireHeight: number
+): void {
+  // Stone promenade rim + inner lawn turf (kept strictly inside inner barrier ring at innerRadius - 2.15)
+  const innerRimTop = Math.max(4, innerRadius - 2.45);
+  const innerRimBot = Math.max(4.2, innerRadius - 2.18);
+  const rimMesh = new THREE.Mesh(
+    new THREE.CylinderGeometry(innerRimTop, innerRimBot, 0.42, 40),
+    new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.78 })
+  );
+  rimMesh.position.set(center.x, y + 0.19, center.z);
+  rimMesh.receiveShadow = true;
+  group.add(rimMesh);
+
+  const lawnTop = Math.max(3.2, innerRadius - 3.3);
+  const lawnBot = Math.max(3.4, innerRadius - 3.0);
+  const islandLawn = new THREE.Mesh(
+    new THREE.CylinderGeometry(lawnTop, lawnBot, 0.52, 36),
+    new THREE.MeshStandardMaterial({
+      color: spec.id === 'desert_highway' ? 0xb45309 : spec.id === 'snow_alpine' ? 0xdbeafe : 0x3b8c42,
+      roughness: 0.9,
+    })
+  );
+  islandLawn.position.set(center.x, y + 0.27, center.z);
+  islandLawn.receiveShadow = true;
+  group.add(islandLawn);
+
+  // Tiered central monument / fountain plaza
+  const outerRing = new THREE.Mesh(
+    new THREE.CylinderGeometry(Math.min(7.5, innerRadius * 0.34), Math.min(8.2, innerRadius * 0.36), 0.55, 24),
+    new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.74 })
+  );
+  outerRing.position.set(center.x, y + 0.65, center.z);
+  group.add(outerRing);
+
+  const islandPedestal = new THREE.Mesh(
+    new THREE.CylinderGeometry(3.5, 4.3, 1.1, 18),
+    new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.68 })
+  );
+  islandPedestal.position.set(center.x, y + 1.25, center.z);
+  group.add(islandPedestal);
+
+  const monumentSpire = new THREE.Mesh(
+    new THREE.ConeGeometry(1.35, spireHeight, 6),
+    new THREE.MeshStandardMaterial({
+      color: spec.isNight ? spec.accentColor : 0xe2e8f0,
+      emissive: spec.isNight ? spec.accentColor : 0x000000,
+      emissiveIntensity: spec.isNight ? 0.95 : 0,
+      metalness: 0.55,
+      roughness: 0.32,
+    })
+  );
+  monumentSpire.position.set(center.x, y + 1.8 + spireHeight * 0.5, center.z);
+  group.add(monumentSpire);
+
+  // Ornamental perimeter trees inside the roundabout park
+  const islandTrunkGeo = new THREE.CylinderGeometry(0.16, 0.25, 2.2, 6);
+  const islandTrunkMat = new THREE.MeshStandardMaterial({ color: 0x5c3a21, roughness: 0.9 });
+  const islandCanopyGeo = new THREE.IcosahedronGeometry(1.65, 1);
+  const islandCanopyMat = new THREE.MeshStandardMaterial({
+    color: spec.id === 'snow_alpine' ? 0x2c5243 : 0x3f8f45,
+    roughness: 0.84,
+    flatShading: true,
+  });
+  const treeRingR = Math.max(5.5, innerRadius * 0.64);
+  for (let ti = 0; ti < treeCount; ti++) {
+    const a = (ti / treeCount) * Math.PI * 2 + Math.PI / treeCount;
+    const tx = center.x + Math.cos(a) * treeRingR;
+    const tz = center.z + Math.sin(a) * treeRingR;
+    const trunk = new THREE.Mesh(islandTrunkGeo, islandTrunkMat);
+    trunk.position.set(tx, y + 1.55, tz);
+    const canopy = new THREE.Mesh(islandCanopyGeo, islandCanopyMat);
+    canopy.position.set(tx, y + 3.35, tz);
+    group.add(trunk, canopy);
+  }
+}
+
 export function buildInterconnectedRoadNetwork(
   group: THREE.Group,
   spec: TrackSpec,
@@ -629,11 +742,14 @@ export function buildInterconnectedRoadNetwork(
 ): BuiltRoadNetwork {
   const nMain = mainSamples.length;
   const mainHalf = spec.roadWidth * 0.5;
-  const branchWidth = Math.min(12.2, Math.max(10.8, spec.roadWidth * 0.68));
+  const branchWidth = Math.min(12.8, Math.max(11.2, spec.roadWidth * 0.7));
   const branchHalf = branchWidth * 0.5;
 
-  // 1. Locate safest interior open basin for Central Roundabout Plaza
-  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  // 1. Locate safest largest interior open basin for Grand Long Central Roundabout
+  let minX = Infinity,
+    maxX = -Infinity,
+    minZ = Infinity,
+    maxZ = -Infinity;
   for (const s of mainSamples) {
     if (s.position.x < minX) minX = s.position.x;
     if (s.position.x > maxX) maxX = s.position.x;
@@ -644,27 +760,29 @@ export function buildInterconnectedRoadNetwork(
   let bestRx = (minX + maxX) * 0.5;
   let bestRz = (minZ + maxZ) * 0.5;
   let bestRScore = -Infinity;
+  let bestSafeRadius = 56;
 
-  const gridN = 16;
+  const gridN = 20;
   for (let gx = 1; gx < gridN; gx++) {
     for (let gz = 1; gz < gridN; gz++) {
-      const cx = THREE.MathUtils.lerp(minX + 40, maxX - 40, gx / gridN);
-      const cz = THREE.MathUtils.lerp(minZ + 40, maxZ - 40, gz / gridN);
+      const cx = THREE.MathUtils.lerp(minX + 52, maxX - 52, gx / gridN);
+      const cz = THREE.MathUtils.lerp(minZ + 52, maxZ - 52, gz / gridN);
       if (!pointInLoopPolygon(cx, cz, mainSamples)) continue;
       const roadDist = Math.sqrt(minDistSqToSamples(cx, cz, mainSamples));
-      if (roadDist < 42) continue;
+      if (roadDist < 54) continue;
       const riverDist = river ? distToRiverPts(cx, cz, river) : Infinity;
-      if (river && riverDist < river.halfWidth + 36) continue;
-      const score = roadDist + (river ? Math.min(60, riverDist - river.halfWidth) * 0.25 : 0);
+      if (river && riverDist < river.halfWidth + 42) continue;
+      const effectiveClear = Math.min(roadDist - 26, river ? riverDist - river.halfWidth - 20 : Infinity);
+      const score = effectiveClear;
       if (score > bestRScore) {
         bestRScore = score;
         bestRx = cx;
         bestRz = cz;
+        bestSafeRadius = effectiveClear;
       }
     }
   }
 
-  // Average Y of nearest main samples for roundabout elevation
   const sortedByDist = mainSamples
     .map((s) => ({
       s,
@@ -681,29 +799,32 @@ export function buildInterconnectedRoadNetwork(
     roundaboutY = Math.max(roundaboutY, river.waterY + 2.4);
   }
 
+  // Grand Long Central Roundabout (~180m-275m loop!) dynamically sized to fit basin cleanly
   const roundaboutCenter = new THREE.Vector3(bestRx, roundaboutY, bestRz);
-  const roundaboutRoadWidth = 11.5;
-  const innerRadius = 11.2;
-  const outerRadius = innerRadius + roundaboutRoadWidth; // 22.7
-  const centerRadius = (innerRadius + outerRadius) * 0.5; // 16.95
+  const roundaboutRoadWidth = 13.0;
+  const innerRadius = THREE.MathUtils.clamp(Math.floor(bestSafeRadius * 0.44), 21, 34);
+  const outerRadius = innerRadius + roundaboutRoadWidth; // 34..47
+  const centerRadius = (innerRadius + outerRadius) * 0.5; // 27.5..40.5
 
-  // 2. Pick 4 well-spaced cardinal Junction Anchors on mainSamples
-  const cardinalDirs: Array<{ label: string; dx: number; dz: number; spokeName: string }> = [
+  // 2. Pick up to 6 well-spaced radial Spokes connecting Main Loop <-> Grand Central Roundabout
+  const radialDirs: Array<{ label: string; dx: number; dz: number; spokeName: string }> = [
     { label: 'North', dx: 0, dz: -1, spokeName: 'Central Parkway North' },
-    { label: 'East', dx: 1, dz: 0, spokeName: 'East Crossway' },
-    { label: 'South', dx: 0, dz: 1, spokeName: 'South Boulevard' },
-    { label: 'West', dx: -1, dz: 0, spokeName: 'Westside Avenue' },
+    { label: 'NorthEast', dx: 0.866, dz: -0.5, spokeName: 'Harborview Connector' },
+    { label: 'East', dx: 0.866, dz: 0.5, spokeName: 'East Crossway' },
+    { label: 'South', dx: 0, dz: 1, spokeName: 'South Grand Boulevard' },
+    { label: 'SouthWest', dx: -0.866, dz: 0.5, spokeName: 'Midtown Link Avenue' },
+    { label: 'West', dx: -0.866, dz: -0.5, spokeName: 'Westside Avenue' },
   ];
 
-  const chosenAnchors: Array<{ idx: number; dir: (typeof cardinalDirs)[number]; inwardSign: 1 | -1 }> = [];
+  const chosenAnchors: Array<{ idx: number; dir: (typeof radialDirs)[number]; inwardSign: 1 | -1 }> = [];
   const usedMainIdxs: number[] = [];
 
-  for (const cdir of cardinalDirs) {
+  for (const cdir of radialDirs) {
     let bestIdx = -1;
     let bestCost = Infinity;
 
-    for (let i = 10; i < nMain - 10; i++) {
-      if (circularSampleDiff(i, 0, nMain) < 12) continue; // keep start gantry clear
+    for (let i = 14; i < nMain - 14; i++) {
+      if (circularSampleDiff(i, 0, nMain) < 16) continue;
       let blocked = false;
       for (let k = -5; k <= 5; k++) {
         const ci = (i + k + nMain) % nMain;
@@ -713,11 +834,11 @@ export function buildInterconnectedRoadNetwork(
         }
       }
       if (blocked) continue;
-      if (mainSamples[i].curvature > 0.088 || Math.abs(mainSamples[i].tangent.y) > 0.075) continue;
+      if (mainSamples[i].curvature > 0.095 || Math.abs(mainSamples[i].tangent.y) > 0.08) continue;
 
       let tooClose = false;
       for (const u of usedMainIdxs) {
-        if (circularSampleDiff(i, u, nMain) < 36) {
+        if (circularSampleDiff(i, u, nMain) < 38) {
           tooClose = true;
           break;
         }
@@ -725,15 +846,15 @@ export function buildInterconnectedRoadNetwork(
       if (tooClose) continue;
 
       const s = mainSamples[i];
-      if (river && distToRiverPts(s.position.x, s.position.z, river) < river.halfWidth + 22) continue;
+      if (river && distToRiverPts(s.position.x, s.position.z, river) < river.halfWidth + 24) continue;
 
       const toAnchorX = s.position.x - roundaboutCenter.x;
       const toAnchorZ = s.position.z - roundaboutCenter.z;
       const dist = Math.hypot(toAnchorX, toAnchorZ);
-      if (dist < outerRadius + 24) continue;
+      if (dist < outerRadius + 28) continue;
 
       const dot = (toAnchorX * cdir.dx + toAnchorZ * cdir.dz) / dist;
-      if (dot < 0.15) continue;
+      if (dot < 0.32) continue;
 
       const chordClear = chordClearanceFromLoop(
         s.position.x,
@@ -743,9 +864,9 @@ export function buildInterconnectedRoadNetwork(
         mainSamples,
         i
       );
-      if (chordClear < 20) continue;
+      if (chordClear < 22) continue;
 
-      const cost = (1 - dot) * 140 + Math.abs(dist - 95) * 0.45 + s.curvature * 180;
+      const cost = (1 - dot) * 140 + Math.abs(dist - 125) * 0.35 + s.curvature * 180;
       if (cost < bestCost) {
         bestCost = cost;
         bestIdx = i;
@@ -762,8 +883,8 @@ export function buildInterconnectedRoadNetwork(
     }
   }
 
-  // 3. Build Roundabout closed CCW loop (so +right = OUTWARD where spokes attach!)
-  const rSampleCount = 64;
+  // 3. Build Grand Central Roundabout closed CCW loop
+  const rSampleCount = 96;
   const rPts: THREE.Vector3[] = [];
   for (let i = 0; i < rSampleCount; i++) {
     const theta = (i / rSampleCount) * Math.PI * 2;
@@ -782,11 +903,14 @@ export function buildInterconnectedRoadNetwork(
   const mouthSampleIndices: number[] = [];
 
   const roads: RoadSegmentChain[] = [];
+  const roundabouts: RoundaboutData[] = [];
   const junctions: JunctionNode[] = [];
   const connections: RoadConnectionRef[] = [];
   const leftJunctionSegments = new Set<number>();
   const rightJunctionSegments = new Set<number>();
   const junctionSampleSet = new Set<number>();
+
+  const buildArgsMap = new Map<string, { openLeft: Set<number>; openRight: Set<number> }>();
 
   const markMainMouth = (mainIdx: number, side: 1 | -1) => {
     for (let k = -2; k <= 1; k++) {
@@ -794,7 +918,7 @@ export function buildInterconnectedRoadNetwork(
       if (side === 1) rightJunctionSegments.add(seg);
       else leftJunctionSegments.add(seg);
     }
-    for (let k = -4; k <= 4; k++) {
+    for (let k = -5; k <= 5; k++) {
       junctionSampleSet.add((mainIdx + k + nMain) % nMain);
     }
   };
@@ -836,7 +960,6 @@ export function buildInterconnectedRoadNetwork(
     polygonOffsetUnits: -3,
   });
 
-  // Helper to spawn a roadside traffic sign
   const signPostMat = new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.65, roughness: 0.32 });
   const addTrafficSign = (
     wx: number,
@@ -866,7 +989,6 @@ export function buildInterconnectedRoadNetwork(
     group.add(board);
   };
 
-  // Helper to place crosswalk + stop bar across a road throat
   const addCrosswalkAt = (pos: THREE.Vector3, tangent: THREE.Vector3, width: number) => {
     const cw = new THREE.Mesh(new THREE.PlaneGeometry(width * 0.94, 3.2), crosswalkMat);
     cw.rotation.x = -Math.PI / 2;
@@ -875,18 +997,16 @@ export function buildInterconnectedRoadNetwork(
     group.add(cw);
   };
 
-  // Helper to place flared asphalt intersection pad
   const addJunctionApron = (pos: THREE.Vector3, radius: number) => {
-    const apron = new THREE.Mesh(new THREE.CircleGeometry(radius, 20), apronMat);
+    const apron = new THREE.Mesh(new THREE.CircleGeometry(radius, 22), apronMat);
     apron.rotation.x = -Math.PI / 2;
     apron.position.set(pos.x, pos.y + 0.022, pos.z);
     apron.receiveShadow = true;
     group.add(apron);
   };
 
-  // Helper to add lane arrow on main loop 22m ahead of an intersection
   const addMainLaneArrow = (anchorIdx: number, side: 1 | -1) => {
-    const preIdx = (anchorIdx - 7 + nMain) % nMain;
+    const preIdx = (anchorIdx - 8 + nMain) % nMain;
     const ps = mainSamples[preIdx];
     const arrowPos = ps.position.clone().addScaledVector(ps.right, mainHalf * 0.48);
     const mat = side === 1 ? arrowRightMat : arrowLeftMat;
@@ -897,7 +1017,6 @@ export function buildInterconnectedRoadNetwork(
     group.add(decal);
   };
 
-  // Animated 4-way traffic signal lenses
   const signalPhaseA = {
     red: new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xef4444, emissiveIntensity: 2.8 }),
     amber: new THREE.MeshStandardMaterial({ color: 0xf59e0b, emissive: 0xf59e0b, emissiveIntensity: 0.1 }),
@@ -944,66 +1063,17 @@ export function buildInterconnectedRoadNetwork(
     group.add(sigGroup);
   };
 
-  // 4. Decide which anchor gets the 4-way crossroad + outward district loop
-  let crossroadAnchorIdx = -1;
-  let bestOutwardScore = -Infinity;
-  let outerJoinMainIdx = -1;
-
-  for (let ai = 0; ai < chosenAnchors.length; ai++) {
-    const anch = chosenAnchors[ai];
-    const s = mainSamples[anch.idx];
-    const outDir = s.right.clone().multiplyScalar(-anch.inwardSign).setY(0).normalize();
-    const probeX = s.position.x + outDir.x * 78;
-    const probeZ = s.position.z + outDir.z * 78;
-    if (pointInLoopPolygon(probeX, probeZ, mainSamples)) continue;
-    const loopClear = Math.sqrt(minDistSqToSamples(probeX, probeZ, mainSamples));
-    if (loopClear < 52) continue;
-    if (river && distToRiverPts(probeX, probeZ, river) < river.halfWidth + 24) continue;
-
-    // Look for a safe T-junction rejoin 34..68 samples downstream along main loop
-    let foundJoin = -1;
-    let bestJoinScore = Infinity;
-    for (let step = 34; step <= 68; step++) {
-      const ji = (anch.idx + step) % nMain;
-      if (circularSampleDiff(ji, 0, nMain) < 12) continue;
-      let bad = false;
-      for (let k = -5; k <= 5; k++) {
-        const ci = (ji + k + nMain) % nMain;
-        if (baySampleSet.has(ci) || isMainBridgeSample[ci] || junctionSampleSet.has(ci)) {
-          bad = true;
-          break;
-        }
-      }
-      if (bad) continue;
-      if (chosenAnchors.some((ca) => circularSampleDiff(ca.idx, ji, nMain) < 22)) continue;
-      const js = mainSamples[ji];
-      if (js.curvature > 0.088 || Math.abs(js.tangent.y) > 0.075) continue;
-      if (river && distToRiverPts(js.position.x, js.position.z, river) < river.halfWidth + 22) continue;
-      const sc = js.curvature * 120 + Math.abs(step - 46) * 0.5;
-      if (sc < bestJoinScore) {
-        bestJoinScore = sc;
-        foundJoin = ji;
-      }
-    }
-
-    if (foundJoin !== -1 && loopClear > bestOutwardScore) {
-      bestOutwardScore = loopClear;
-      crossroadAnchorIdx = ai;
-      outerJoinMainIdx = foundJoin;
-    }
-  }
-
-  // 5. Build the 4 Interior Spoke Roads + Junctions
+  // 4. Build Interior Radial Spokes connecting Main Highway <-> Grand Central Roundabout
   const spokeRoads: RoadSegmentChain[] = [];
+  const spokeAnchorByIdx = new Map<number, number>();
+
   for (let ai = 0; ai < chosenAnchors.length; ai++) {
     const anch = chosenAnchors[ai];
     const mainS = mainSamples[anch.idx];
-    const isCrossroad = ai === crossroadAnchorIdx;
 
     const inwardDir = mainS.right.clone().multiplyScalar(anch.inwardSign).setY(0).normalize();
     const startPt = mainS.position.clone().addScaledVector(inwardDir, mainHalf - 1.2);
 
-    // Nearest point on roundabout ring
     const toMainFromCenter = new THREE.Vector3(
       startPt.x - roundaboutCenter.x,
       0,
@@ -1016,20 +1086,24 @@ export function buildInterconnectedRoadNetwork(
     );
 
     const chordDist = startPt.distanceTo(endPt);
-    const p1 = startPt.clone().addScaledVector(inwardDir, Math.min(22, chordDist * 0.34));
+    const p1 = startPt.clone().addScaledVector(inwardDir, Math.min(26, chordDist * 0.34));
     p1.y = THREE.MathUtils.lerp(startPt.y, endPt.y, 0.32);
 
-    const p2 = endPt.clone().addScaledVector(toMainFromCenter, Math.min(22, chordDist * 0.34));
+    const p2 = endPt.clone().addScaledVector(toMainFromCenter, Math.min(26, chordDist * 0.34));
     p2.y = THREE.MathUtils.lerp(startPt.y, endPt.y, 0.68);
 
     const ctrlPts = [startPt, p1, p2, endPt];
     applyRiverElevationArch(ctrlPts, river);
 
     const spokeCurve = new THREE.CatmullRomCurve3(ctrlPts, false, 'catmullrom', 0.42);
-    const spokeSampleCount = Math.max(20, Math.round(spokeCurve.getLength() / 4.2));
+    const spokeSampleCount = Math.max(22, Math.round(spokeCurve.getLength() / 4.2));
     const builtSpoke = sampleFromCurve(spokeCurve, spokeSampleCount, false);
 
-    // Open curbs/barriers across first 2 and last 2 segments where spoke enters Main & Roundabout
+    // Prevent two spokes intersecting mid-basin
+    if (!isInteriorChainClear(builtSpoke.samples, mainSamples, spokeRoads, [], 14, 22, 4)) {
+      continue;
+    }
+
     const openLeft = new Set<number>();
     const openRight = new Set<number>();
     const openAll = new Set<number>();
@@ -1041,10 +1115,8 @@ export function buildInterconnectedRoadNetwork(
       }
     }
 
-    // Open Main Loop mouth
     markMainMouth(anch.idx, anch.inwardSign);
 
-    // Find closest roundabout sample & open its outward (+right) curb across mouth
     let rBestIdx = 0;
     let rBestD2 = Infinity;
     for (let ri = 0; ri < rSampleCount; ri++) {
@@ -1056,7 +1128,8 @@ export function buildInterconnectedRoadNetwork(
       }
     }
     mouthSampleIndices.push(rBestIdx);
-    for (let k = -2; k <= 1; k++) {
+    const rbMouthHalf = Math.max(4, Math.ceil(((branchWidth * 0.5 + 2.2) / Math.max(18, outerRadius)) * (rSampleCount / (Math.PI * 2))));
+    for (let k = -rbMouthHalf; k < rbMouthHalf; k++) {
       roundaboutOpenSegs.add((rBestIdx + k + rSampleCount) % rSampleCount);
     }
 
@@ -1069,29 +1142,30 @@ export function buildInterconnectedRoadNetwork(
       totalLength: builtSpoke.totalLength,
       closed: false,
       openMouthSegments: openAll,
-      outline: builtSpoke.samples.filter((_, idx) => idx % 2 === 0 || idx === spokeSampleCount - 1).map((s) => ({ x: s.position.x, z: s.position.z })),
+      outline: builtSpoke.samples
+        .filter((_, idx) => idx % 2 === 0 || idx === spokeSampleCount - 1)
+        .map((s) => ({ x: s.position.x, z: s.position.z })),
       startMainIdx: anch.idx,
       endMainIdx: null,
     };
+    buildArgsMap.set(spokeId, { openLeft, openRight });
     roads.push(spokeChain);
+    spokeAnchorByIdx.set(anch.idx, spokeRoads.length);
     spokeRoads.push(spokeChain);
 
-    // Junction at Main Loop
-    const jNode: JunctionNode = {
+    junctions.push({
       id: `j_main_${anch.dir.label.toLowerCase()}`,
-      name: isCrossroad ? `${anch.dir.label} Signal Crossroad` : `${anch.dir.spokeName} Junction`,
-      type: isCrossroad ? 'crossroad' : 't_junction',
+      name: `${anch.dir.spokeName} Junction`,
+      type: 't_junction',
       position: mainS.position.clone(),
       radius: mainHalf + 7.5,
       mainSampleIdx: anch.idx,
-      connectedRoadIds: isCrossroad ? ['main', spokeId, 'outer_district'] : ['main', spokeId],
-    };
-    junctions.push(jNode);
+      connectedRoadIds: ['main', spokeId],
+    });
 
-    // Junction at Roundabout Entry
     junctions.push({
       id: `j_rb_${anch.dir.label.toLowerCase()}`,
-      name: `Plaza Roundabout (${anch.dir.label})`,
+      name: `Grand Plaza Roundabout (${anch.dir.label})`,
       type: 'roundabout_entry',
       position: rBuilt.samples[rBestIdx].position.clone(),
       radius: roundaboutRoadWidth + 4.5,
@@ -1099,7 +1173,6 @@ export function buildInterconnectedRoadNetwork(
       connectedRoadIds: ['roundabout', spokeId],
     });
 
-    // AI connections between Main Loop, Spoke, and Roundabout
     connections.push(
       { fromRoadId: 'main', atEnd: 'loop', atSampleIdx: anch.idx, toRoadId: spokeId, toSampleIdx: 2, toDir: 1 },
       { fromRoadId: spokeId, atEnd: 'start', atSampleIdx: 0, toRoadId: 'main', toSampleIdx: (anch.idx + 3) % nMain, toDir: 1 },
@@ -1107,13 +1180,6 @@ export function buildInterconnectedRoadNetwork(
       { fromRoadId: 'roundabout', atEnd: 'loop', atSampleIdx: rBestIdx, toRoadId: spokeId, toSampleIdx: spokeSampleCount - 3, toDir: -1 }
     );
 
-    // Store deferred ribbon builder params after outer loop/exit ramps mark any extra openings!
-    (spokeChain as unknown as { _buildArgs: { openLeft: Set<number>; openRight: Set<number> } })._buildArgs = {
-      openLeft,
-      openRight,
-    };
-
-    // Road markings, flared aprons & traffic signs at Main Junction
     addJunctionApron(mainS.position, mainHalf + 4.8);
     addMainLaneArrow(anch.idx, anch.inwardSign);
 
@@ -1123,7 +1189,6 @@ export function buildInterconnectedRoadNetwork(
     const rExitS = builtSpoke.samples[Math.max(0, spokeSampleCount - 4)];
     addCrosswalkAt(rExitS.position, rExitS.tangent, branchWidth);
 
-    // Signage: STOP/YIELD/ROUNDABOUT + Directional Board
     const signSpotMain = mainS.position
       .clone()
       .addScaledVector(inwardDir, mainHalf + 2.4)
@@ -1147,7 +1212,7 @@ export function buildInterconnectedRoadNetwork(
       entrySpokeS.position.y,
       stopPos.z,
       Math.atan2(entrySpokeS.tangent.x, entrySpokeS.tangent.z),
-      isCrossroad ? 'speed_60' : 'stop'
+      'stop'
     );
 
     const rbSignPos = rExitS.position
@@ -1163,33 +1228,443 @@ export function buildInterconnectedRoadNetwork(
     );
   }
 
-  // 6. Build Outward District Loop + 4-Way Signalized Crossroad
-  if (crossroadAnchorIdx !== -1 && outerJoinMainIdx !== -1) {
-    const anch = chosenAnchors[crossroadAnchorIdx];
-    const startMain = mainSamples[anch.idx];
-    const endMain = mainSamples[outerJoinMainIdx];
+  // Register Grand Central Roundabout
+  const roundaboutData: RoundaboutData = {
+    id: 'roundabout',
+    name: 'Grand Plaza Roundabout',
+    center: roundaboutCenter,
+    y: roundaboutY,
+    innerRadius,
+    outerRadius,
+    centerRadius,
+    roadWidth: roundaboutRoadWidth,
+    samples: rBuilt.samples,
+    totalLength: rBuilt.totalLength,
+    openMouthSegments: roundaboutOpenSegs,
+    mouthSampleIndices,
+    outline: rBuilt.samples.filter((_, idx) => idx % 2 === 0).map((s) => ({ x: s.position.x, z: s.position.z })),
+  };
+  roundabouts.push(roundaboutData);
 
-    const outDirStart = startMain.right.clone().multiplyScalar(-anch.inwardSign).setY(0).normalize();
-    const toCenterEndX = roundaboutCenter.x - endMain.position.x;
-    const toCenterEndZ = roundaboutCenter.z - endMain.position.z;
-    const endInwardSign: 1 | -1 = toCenterEndX * endMain.right.x + toCenterEndZ * endMain.right.z >= 0 ? 1 : -1;
+  // 5. Build Grand Outer Roundabout Interchange + Long Grand Beltway Ring Roads ("Long Round")
+  const isMainAnchorFreeForOuter = (idx: number): boolean => {
+    if (circularSampleDiff(idx, 0, nMain) < 16) return false;
+    for (let k = -5; k <= 5; k++) {
+      const ci = (idx + k + nMain) % nMain;
+      if (baySampleSet.has(ci) || isMainBridgeSample[ci]) return false;
+    }
+    const ms = mainSamples[idx];
+    if (ms.curvature > 0.09 || Math.abs(ms.tangent.y) > 0.075) return false;
+    if (river && distToRiverPts(ms.position.x, ms.position.z, river) < river.halfWidth + 24) return false;
+    return true;
+  };
+
+  let bestOuterRbCenter: THREE.Vector3 | null = null;
+  let bestOuterRbScore = -Infinity;
+  let bestOuterEntryIdx = -1;
+  let bestOuterExitIdx = -1;
+
+  const getInwardSign = (s: RoadSample): 1 | -1 => {
+    const dx = roundaboutCenter.x - s.position.x;
+    const dz = roundaboutCenter.z - s.position.z;
+    return dx * s.right.x + dz * s.right.z >= 0 ? 1 : -1;
+  };
+
+  for (let i = 16; i < nMain - 16; i += 4) {
+    if (!isMainAnchorFreeForOuter(i)) continue;
+    const s = mainSamples[i];
+    const inSgn = getInwardSign(s);
+    const outDir = s.right.clone().multiplyScalar(-inSgn).setY(0).normalize();
+
+    for (const pushDist of [118, 148]) {
+      const px = s.position.x + outDir.x * pushDist;
+      const pz = s.position.z + outDir.z * pushDist;
+      if (pointInLoopPolygon(px, pz, mainSamples)) continue;
+      if (spec.id === 'coastal_highway' && px > maxX + 60) continue; // keep inland/cliff side
+      const loopClear = Math.sqrt(minDistSqToSamples(px, pz, mainSamples));
+      if (loopClear < 82) continue;
+      const rivClear = river ? distToRiverPts(px, pz, river) : Infinity;
+      if (river && rivClear < river.halfWidth + 46) continue;
+
+      const score = loopClear + (river ? Math.min(70, rivClear - river.halfWidth) * 0.25 : 0);
+      if (score > bestOuterRbScore) {
+        bestOuterRbScore = score;
+        bestOuterRbCenter = new THREE.Vector3(px, s.position.y, pz);
+      }
+    }
+  }
+
+  if (bestOuterRbCenter) {
+    // Find two well-separated Main Loop anchors (preferring one existing spoke crossroad + one downstream T-junction)
+    const outerCands: Array<{ idx: number; dist: number; angle: number }> = [];
+    for (let i = 16; i < nMain - 16; i++) {
+      if (!isMainAnchorFreeForOuter(i)) continue;
+      const ms = mainSamples[i];
+      const inSgn = getInwardSign(ms);
+      const outDir = ms.right.clone().multiplyScalar(-inSgn).setY(0).normalize();
+      const toRbX = bestOuterRbCenter.x - ms.position.x;
+      const toRbZ = bestOuterRbCenter.z - ms.position.z;
+      const dist = Math.hypot(toRbX, toRbZ);
+      if (dist < 62 || dist > 235) continue;
+      const dot = (toRbX * outDir.x + toRbZ * outDir.z) / dist;
+      if (dot < 0.2) continue;
+      const chordC = chordClearanceFromLoop(
+        ms.position.x,
+        ms.position.z,
+        bestOuterRbCenter.x,
+        bestOuterRbCenter.z,
+        mainSamples,
+        i
+      );
+      if (chordC < 26) continue;
+      outerCands.push({ idx: i, dist, angle: Math.atan2(toRbZ, toRbX) });
+    }
+
+    // Pick best well-separated pair of anchors feeding the Outer Grand Roundabout
+    let bestPairScore = -Infinity;
+    for (let a = 0; a < outerCands.length; a++) {
+      for (let b = a + 1; b < outerCands.length; b++) {
+        const ca = outerCands[a];
+        const cb = outerCands[b];
+        const idxSep = circularSampleDiff(ca.idx, cb.idx, nMain);
+        if (idxSep < 45) continue;
+        // Skip anchors that would collide with another main junction we aren't aligned with
+        const hasJunctionBlockedA =
+          !spokeAnchorByIdx.has(ca.idx) &&
+          Array.from(junctionSampleSet).some((ji) => circularSampleDiff(ca.idx, ji, nMain) < 14);
+        const hasJunctionBlockedB =
+          !spokeAnchorByIdx.has(cb.idx) &&
+          Array.from(junctionSampleSet).some((ji) => circularSampleDiff(cb.idx, ji, nMain) < 14);
+        if (hasJunctionBlockedA || hasJunctionBlockedB) continue;
+
+        let angDiff = Math.abs(ca.angle - cb.angle);
+        if (angDiff > Math.PI) angDiff = Math.PI * 2 - angDiff;
+        if (angDiff < 0.85) continue; // at least ~50 deg apart around outer roundabout
+
+        const bonusSpoke = (spokeAnchorByIdx.has(ca.idx) ? 28 : 0) + (spokeAnchorByIdx.has(cb.idx) ? 28 : 0);
+        const sc = angDiff * 40 + Math.min(130, idxSep) * 0.4 + bonusSpoke - Math.abs(ca.dist - cb.dist) * 0.25;
+        if (sc > bestPairScore) {
+          bestPairScore = sc;
+          bestOuterEntryIdx = ca.idx;
+          bestOuterExitIdx = cb.idx;
+        }
+      }
+    }
+
+    if (bestOuterEntryIdx !== -1 && bestOuterExitIdx !== -1) {
+      const sA = mainSamples[bestOuterEntryIdx];
+      const sB = mainSamples[bestOuterExitIdx];
+      let outerRbY = (sA.position.y + sB.position.y) * 0.5;
+      if (river) outerRbY = Math.max(outerRbY, river.waterY + 2.4);
+      bestOuterRbCenter.y = outerRbY;
+
+      const outerRbRoadWidth = 12.2;
+      const outerRbInnerR = 22.0;
+      const outerRbOuterR = outerRbInnerR + outerRbRoadWidth; // 34.2
+      const outerRbCenterR = (outerRbInnerR + outerRbOuterR) * 0.5; // 28.1
+      const outerRbSamplesCount = 80;
+
+      const orbPts: THREE.Vector3[] = [];
+      for (let i = 0; i < outerRbSamplesCount; i++) {
+        const theta = (i / outerRbSamplesCount) * Math.PI * 2;
+        orbPts.push(
+          new THREE.Vector3(
+            bestOuterRbCenter.x + Math.cos(theta) * outerRbCenterR,
+            outerRbY,
+            bestOuterRbCenter.z - Math.sin(theta) * outerRbCenterR
+          )
+        );
+      }
+      const orbCurve = new THREE.CatmullRomCurve3(orbPts, true, 'catmullrom', 0.5);
+      const orbBuilt = sampleFromCurve(orbCurve, outerRbSamplesCount, true);
+      const orbOpenSegs = new Set<number>();
+      const orbMouthIndices: number[] = [];
+
+      const linkSpecs = [
+        { id: 'outer_beltway_west', name: 'Grand Ring Parkway', mainIdx: bestOuterEntryIdx, swingSign: -1 },
+        { id: 'outer_beltway_east', name: 'Scenic Beltway Loop', mainIdx: bestOuterExitIdx, swingSign: 1 },
+      ];
+
+      // Optional 3rd feeder avenue on far flank of Outer Grand Roundabout if available
+      for (const cand of outerCands) {
+        if (
+          circularSampleDiff(cand.idx, bestOuterEntryIdx, nMain) >= 42 &&
+          circularSampleDiff(cand.idx, bestOuterExitIdx, nMain) >= 42 &&
+          (spokeAnchorByIdx.has(cand.idx) ||
+            !Array.from(junctionSampleSet).some((ji) => circularSampleDiff(cand.idx, ji, nMain) < 16))
+        ) {
+          linkSpecs.push({
+            id: 'outer_beltway_north',
+            name: 'Outer Interchange Spur',
+            mainIdx: cand.idx,
+            swingSign: 0,
+          });
+          break;
+        }
+      }
+
+      let builtLinks = 0;
+      for (const ls of linkSpecs) {
+        const ms = mainSamples[ls.mainIdx];
+        const inSgn = getInwardSign(ms);
+        const outDir = ms.right.clone().multiplyScalar(-inSgn).setY(0).normalize();
+        const startPt = ms.position.clone().addScaledVector(outDir, mainHalf - 1.2);
+
+        const toMain = new THREE.Vector3(
+          startPt.x - bestOuterRbCenter.x,
+          0,
+          startPt.z - bestOuterRbCenter.z
+        ).normalize();
+        const endPt = new THREE.Vector3(
+          bestOuterRbCenter.x + toMain.x * (outerRbOuterR - 1.2),
+          outerRbY,
+          bestOuterRbCenter.z + toMain.z * (outerRbOuterR - 1.2)
+        );
+
+        const chord = startPt.distanceTo(endPt);
+        const perp = new THREE.Vector3(-toMain.z, 0, toMain.x).multiplyScalar(ls.swingSign * Math.min(34, chord * 0.24));
+        const mid1 = startPt
+          .clone()
+          .addScaledVector(outDir, Math.min(34, chord * 0.36))
+          .addScaledVector(perp, 0.55);
+        mid1.y = THREE.MathUtils.lerp(startPt.y, endPt.y, 0.34);
+
+        const mid2 = endPt
+          .clone()
+          .addScaledVector(toMain, Math.min(36, chord * 0.36))
+          .addScaledVector(perp, 0.75);
+        mid2.y = THREE.MathUtils.lerp(startPt.y, endPt.y, 0.7);
+
+        const ctrl = [startPt, mid1, mid2, endPt];
+        applyRiverElevationArch(ctrl, river);
+        const lCurve = new THREE.CatmullRomCurve3(ctrl, false, 'catmullrom', 0.45);
+        const lCount = Math.max(24, Math.round(lCurve.getLength() / 4.3));
+        const builtLink = sampleFromCurve(lCurve, lCount, false);
+
+        if (!isInteriorChainClear(builtLink.samples, mainSamples, roads, roundabouts, 16, 20, 4)) {
+          continue;
+        }
+
+        const openLeft = new Set<number>();
+        const openRight = new Set<number>();
+        const openAll = new Set<number>();
+        for (let seg = 0; seg < lCount - 1; seg++) {
+          if (seg <= 1 || seg >= lCount - 3) {
+            openLeft.add(seg);
+            openRight.add(seg);
+            openAll.add(seg);
+          }
+        }
+
+        markMainMouth(ls.mainIdx, (-inSgn) as 1 | -1);
+
+        let orbIdx = 0;
+        let orbD2 = Infinity;
+        for (let ri = 0; ri < outerRbSamplesCount; ri++) {
+          const rp = orbBuilt.samples[ri].position;
+          const d2 = (rp.x - endPt.x) * (rp.x - endPt.x) + (rp.z - endPt.z) * (rp.z - endPt.z);
+          if (d2 < orbD2) {
+            orbD2 = d2;
+            orbIdx = ri;
+          }
+        }
+        orbMouthIndices.push(orbIdx);
+        const orbMouthHalf = Math.max(4, Math.ceil(((branchWidth * 0.5 + 2.2) / Math.max(18, outerRbOuterR)) * (outerRbSamplesCount / (Math.PI * 2))));
+        for (let k = -orbMouthHalf; k < orbMouthHalf; k++) {
+          orbOpenSegs.add((orbIdx + k + outerRbSamplesCount) % outerRbSamplesCount);
+        }
+
+        const linkChain: RoadSegmentChain = {
+          id: ls.id,
+          name: ls.name,
+          roadWidth: branchWidth,
+          samples: builtLink.samples,
+          totalLength: builtLink.totalLength,
+          closed: false,
+          openMouthSegments: openAll,
+          outline: builtLink.samples
+            .filter((_, idx) => idx % 2 === 0 || idx === lCount - 1)
+            .map((s) => ({ x: s.position.x, z: s.position.z })),
+          startMainIdx: ls.mainIdx,
+          endMainIdx: null,
+        };
+        buildArgsMap.set(ls.id, { openLeft, openRight });
+        roads.push(linkChain);
+        builtLinks++;
+
+        // Upgrade existing spoke junction to 4-Way Signal Crossroad or create new T-junction
+        const existingMainJ = junctions.find((j) => j.mainSampleIdx === ls.mainIdx);
+        if (existingMainJ) {
+          existingMainJ.type = 'crossroad';
+          existingMainJ.name = `${ls.name} Signal Crossroad`;
+          existingMainJ.connectedRoadIds.push(ls.id);
+
+          const mainPreS = mainSamples[(ls.mainIdx - 4 + nMain) % nMain];
+          const mainPostS = mainSamples[(ls.mainIdx + 4) % nMain];
+          addCrosswalkAt(mainPreS.position, mainPreS.tangent, spec.roadWidth);
+          addCrosswalkAt(mainPostS.position, mainPostS.tangent, spec.roadWidth);
+
+          const cYawMain = Math.atan2(ms.tangent.x, ms.tangent.z);
+          for (const side of [-1, 1]) {
+            const mPos = mainPreS.position.clone().addScaledVector(mainPreS.right, side * (mainHalf + 1.9));
+            addTrafficSignalHead(
+              mPos.x,
+              mainPreS.position.y,
+              mPos.z,
+              side === 1 ? cYawMain : cYawMain + Math.PI,
+              signalPhaseA
+            );
+          }
+          const outStartS = builtLink.samples[3];
+          addTrafficSignalHead(
+            outStartS.position.x + outStartS.right.x * (branchHalf + 1.8),
+            outStartS.position.y,
+            outStartS.position.z + outStartS.right.z * (branchHalf + 1.8),
+            Math.atan2(outStartS.tangent.x, outStartS.tangent.z) + Math.PI,
+            signalPhaseB
+          );
+        } else {
+          junctions.push({
+            id: `j_main_${ls.id}`,
+            name: `${ls.name} Junction`,
+            type: 't_junction',
+            position: ms.position.clone(),
+            radius: mainHalf + 7.5,
+            mainSampleIdx: ls.mainIdx,
+            connectedRoadIds: ['main', ls.id],
+          });
+        }
+
+        junctions.push({
+          id: `j_orb_${ls.id}`,
+          name: `Outer Grand Rotary (${ls.name})`,
+          type: 'roundabout_entry',
+          position: orbBuilt.samples[orbIdx].position.clone(),
+          radius: outerRbRoadWidth + 4.5,
+          mainSampleIdx: null,
+          connectedRoadIds: ['roundabout_outer', ls.id],
+        });
+
+        connections.push(
+          { fromRoadId: 'main', atEnd: 'loop', atSampleIdx: ls.mainIdx, toRoadId: ls.id, toSampleIdx: 2, toDir: 1 },
+          { fromRoadId: ls.id, atEnd: 'start', atSampleIdx: 0, toRoadId: 'main', toSampleIdx: (ls.mainIdx + 3) % nMain, toDir: 1 },
+          { fromRoadId: ls.id, atEnd: 'end', atSampleIdx: lCount - 1, toRoadId: 'roundabout_outer', toSampleIdx: (orbIdx + 2) % outerRbSamplesCount, toDir: 1 },
+          { fromRoadId: 'roundabout_outer', atEnd: 'loop', atSampleIdx: orbIdx, toRoadId: ls.id, toSampleIdx: lCount - 3, toDir: -1 }
+        );
+
+        addJunctionApron(ms.position, mainHalf + 4.8);
+        addMainLaneArrow(ls.mainIdx, (-inSgn) as 1 | -1);
+        addCrosswalkAt(builtLink.samples[3].position, builtLink.samples[3].tangent, branchWidth);
+        addCrosswalkAt(builtLink.samples[lCount - 4].position, builtLink.samples[lCount - 4].tangent, branchWidth);
+
+        const orbSignS = builtLink.samples[Math.max(0, lCount - 4)];
+        const orbSignPos = orbSignS.position
+          .clone()
+          .addScaledVector(orbSignS.right, branchHalf + 1.5)
+          .addScaledVector(orbSignS.tangent, -2.5);
+        addTrafficSign(
+          orbSignPos.x,
+          orbSignS.position.y,
+          orbSignPos.z,
+          Math.atan2(-orbSignS.tangent.x, -orbSignS.tangent.z),
+          'roundabout'
+        );
+      }
+
+      if (builtLinks >= 2) {
+        roundabouts.push({
+          id: 'roundabout_outer',
+          name: 'Outer Grand Rotary',
+          center: bestOuterRbCenter,
+          y: outerRbY,
+          innerRadius: outerRbInnerR,
+          outerRadius: outerRbOuterR,
+          centerRadius: outerRbCenterR,
+          roadWidth: outerRbRoadWidth,
+          samples: orbBuilt.samples,
+          totalLength: orbBuilt.totalLength,
+          openMouthSegments: orbOpenSegs,
+          mouthSampleIndices: orbMouthIndices,
+          outline: orbBuilt.samples.filter((_, idx) => idx % 2 === 0).map((s) => ({ x: s.position.x, z: s.position.z })),
+        });
+      }
+    }
+  }
+
+  // 6. Build up to 2 Additional Outward District Bypass Loops on Other Clear Exterior Flanks
+  const outerDistrictNames = ['Suburban Outer Loop', 'Eastside Scenic Bypass'];
+  let builtDistrictCount = 0;
+
+  for (let ai = 0; ai < chosenAnchors.length && builtDistrictCount < 2; ai++) {
+    const anch = chosenAnchors[ai];
+    const s = mainSamples[anch.idx];
+    // Skip if already used by beltway on outward side
+    if (junctions.some((j) => j.mainSampleIdx === anch.idx && j.type === 'crossroad')) continue;
+
+    const outDirStart = s.right.clone().multiplyScalar(-anch.inwardSign).setY(0).normalize();
+    const probeX = s.position.x + outDirStart.x * 86;
+    const probeZ = s.position.z + outDirStart.z * 86;
+    if (pointInLoopPolygon(probeX, probeZ, mainSamples)) continue;
+    const loopClear = Math.sqrt(minDistSqToSamples(probeX, probeZ, mainSamples));
+    if (loopClear < 58) continue;
+    if (river && distToRiverPts(probeX, probeZ, river) < river.halfWidth + 26) continue;
+
+    // Find downstream T-junction rejoin 44..82 samples ahead along main loop
+    let foundJoin = -1;
+    let bestJoinScore = Infinity;
+    for (let step = 44; step <= 82; step++) {
+      const ji = (anch.idx + step) % nMain;
+      if (circularSampleDiff(ji, 0, nMain) < 16) continue;
+      let bad = false;
+      for (let k = -5; k <= 5; k++) {
+        const ci = (ji + k + nMain) % nMain;
+        if (baySampleSet.has(ci) || isMainBridgeSample[ci] || junctionSampleSet.has(ci)) {
+          bad = true;
+          break;
+        }
+      }
+      if (bad) continue;
+      const js = mainSamples[ji];
+      if (js.curvature > 0.088 || Math.abs(js.tangent.y) > 0.075) continue;
+      if (river && distToRiverPts(js.position.x, js.position.z, river) < river.halfWidth + 24) continue;
+      const sc = js.curvature * 120 + Math.abs(step - 60) * 0.45;
+      if (sc < bestJoinScore) {
+        bestJoinScore = sc;
+        foundJoin = ji;
+      }
+    }
+    if (foundJoin === -1) continue;
+
+    const endMain = mainSamples[foundJoin];
+    const endInwardSign = getInwardSign(endMain);
     const outDirEnd = endMain.right.clone().multiplyScalar(-endInwardSign).setY(0).normalize();
 
-    const p0 = startMain.position.clone().addScaledVector(outDirStart, mainHalf - 1.2);
-    const p1 = startMain.position.clone().addScaledVector(outDirStart, 42);
-    p1.y = startMain.position.y;
-    const p2 = p1.clone().addScaledVector(startMain.tangent, 52).addScaledVector(outDirStart, 18);
-    p2.y = (startMain.position.y + endMain.position.y) * 0.5;
-    const p3 = endMain.position.clone().addScaledVector(outDirEnd, 42);
+    const p0 = s.position.clone().addScaledVector(outDirStart, mainHalf - 1.2);
+    const p1 = s.position.clone().addScaledVector(outDirStart, 58);
+    p1.y = s.position.y;
+    const midOuter = p1
+      .clone()
+      .lerp(endMain.position.clone().addScaledVector(outDirEnd, 58), 0.5)
+      .addScaledVector(outDirStart.clone().add(outDirEnd).normalize(), 32);
+    midOuter.y = (s.position.y + endMain.position.y) * 0.5;
+    const p3 = endMain.position.clone().addScaledVector(outDirEnd, 58);
     p3.y = endMain.position.y;
     const p4 = endMain.position.clone().addScaledVector(outDirEnd, mainHalf - 1.2);
 
-    const outerCtrl = [p0, p1, p2, p3, p4];
+    const outerCtrl = [p0, p1, midOuter, p3, p4];
     applyRiverElevationArch(outerCtrl, river);
 
     const outerCurve = new THREE.CatmullRomCurve3(outerCtrl, false, 'catmullrom', 0.45);
-    const outerCount = Math.max(26, Math.round(outerCurve.getLength() / 4.4));
+    const outerCount = Math.max(30, Math.round(outerCurve.getLength() / 4.4));
     const builtOuter = sampleFromCurve(outerCurve, outerCount, false);
+
+    if (!isInteriorChainClear(builtOuter.samples, mainSamples, roads, roundabouts, 18, 22, 4)) {
+      continue;
+    }
+
+    const districtId = `outer_district_${builtDistrictCount}`;
+    const districtName = outerDistrictNames[builtDistrictCount % outerDistrictNames.length];
+    builtDistrictCount++;
 
     const openLeft = new Set<number>();
     const openRight = new Set<number>();
@@ -1202,46 +1677,50 @@ export function buildInterconnectedRoadNetwork(
       }
     }
 
-    // Open Main Loop outward side at Crossroad AND at Rejoin T-junction
     markMainMouth(anch.idx, (-anch.inwardSign) as 1 | -1);
-    markMainMouth(outerJoinMainIdx, (-endInwardSign) as 1 | -1);
+    markMainMouth(foundJoin, (-endInwardSign) as 1 | -1);
 
     const outerChain: RoadSegmentChain = {
-      id: 'outer_district',
-      name: 'District Bypass Loop',
+      id: districtId,
+      name: districtName,
       roadWidth: branchWidth,
       samples: builtOuter.samples,
       totalLength: builtOuter.totalLength,
       closed: false,
       openMouthSegments: openAll,
-      outline: builtOuter.samples.filter((_, idx) => idx % 2 === 0 || idx === outerCount - 1).map((s) => ({ x: s.position.x, z: s.position.z })),
+      outline: builtOuter.samples
+        .filter((_, idx) => idx % 2 === 0 || idx === outerCount - 1)
+        .map((sp) => ({ x: sp.position.x, z: sp.position.z })),
       startMainIdx: anch.idx,
-      endMainIdx: outerJoinMainIdx,
+      endMainIdx: foundJoin,
     };
-    (outerChain as unknown as { _buildArgs: { openLeft: Set<number>; openRight: Set<number> } })._buildArgs = {
-      openLeft,
-      openRight,
-    };
+    buildArgsMap.set(districtId, { openLeft, openRight });
     roads.push(outerChain);
 
+    const existingJ = junctions.find((j) => j.mainSampleIdx === anch.idx);
+    if (existingJ) {
+      existingJ.type = 'crossroad';
+      existingJ.name = `${anch.dir.label} Signal Crossroad`;
+      existingJ.connectedRoadIds.push(districtId);
+    }
+
     junctions.push({
-      id: 'j_outer_rejoin',
-      name: 'District Bypass T-Junction',
+      id: `j_rejoin_${districtId}`,
+      name: `${districtName} T-Junction`,
       type: 't_junction',
       position: endMain.position.clone(),
       radius: mainHalf + 7.5,
-      mainSampleIdx: outerJoinMainIdx,
-      connectedRoadIds: ['main', 'outer_district'],
+      mainSampleIdx: foundJoin,
+      connectedRoadIds: ['main', districtId],
     });
 
     connections.push(
-      { fromRoadId: 'main', atEnd: 'loop', atSampleIdx: anch.idx, toRoadId: 'outer_district', toSampleIdx: 2, toDir: 1 },
-      { fromRoadId: 'outer_district', atEnd: 'start', atSampleIdx: 0, toRoadId: 'main', toSampleIdx: (anch.idx + 3) % nMain, toDir: 1 },
-      { fromRoadId: 'outer_district', atEnd: 'end', atSampleIdx: outerCount - 1, toRoadId: 'main', toSampleIdx: (outerJoinMainIdx + 3) % nMain, toDir: 1 },
-      { fromRoadId: 'main', atEnd: 'loop', atSampleIdx: outerJoinMainIdx, toRoadId: 'outer_district', toSampleIdx: outerCount - 3, toDir: -1 }
+      { fromRoadId: 'main', atEnd: 'loop', atSampleIdx: anch.idx, toRoadId: districtId, toSampleIdx: 2, toDir: 1 },
+      { fromRoadId: districtId, atEnd: 'start', atSampleIdx: 0, toRoadId: 'main', toSampleIdx: (anch.idx + 3) % nMain, toDir: 1 },
+      { fromRoadId: districtId, atEnd: 'end', atSampleIdx: outerCount - 1, toRoadId: 'main', toSampleIdx: (foundJoin + 3) % nMain, toDir: 1 },
+      { fromRoadId: 'main', atEnd: 'loop', atSampleIdx: foundJoin, toRoadId: districtId, toSampleIdx: outerCount - 3, toDir: -1 }
     );
 
-    // Rejoin apron, crosswalks, signs & 4-Way Crossroad Traffic Signals
     addJunctionApron(endMain.position, mainHalf + 4.8);
     addMainLaneArrow(anch.idx, (-anch.inwardSign) as 1 | -1);
     const outEndS = builtOuter.samples[outerCount - 4];
@@ -1250,14 +1729,12 @@ export function buildInterconnectedRoadNetwork(
     const outStartS = builtOuter.samples[3];
     addCrosswalkAt(outStartS.position, outStartS.tangent, branchWidth);
 
-    // Crosswalk bars across main road approaches at the 4-Way Signal Crossroad
     const mainPreS = mainSamples[(anch.idx - 4 + nMain) % nMain];
     const mainPostS = mainSamples[(anch.idx + 4) % nMain];
     addCrosswalkAt(mainPreS.position, mainPreS.tangent, spec.roadWidth);
     addCrosswalkAt(mainPostS.position, mainPostS.tangent, spec.roadWidth);
 
-    // 4-Corner Signal Gantry Masts at the Crossroad
-    const cYawMain = Math.atan2(startMain.tangent.x, startMain.tangent.z);
+    const cYawMain = Math.atan2(s.tangent.x, s.tangent.z);
     for (const side of [-1, 1]) {
       const mPos = mainPreS.position.clone().addScaledVector(mainPreS.right, side * (mainHalf + 1.9));
       addTrafficSignalHead(
@@ -1276,16 +1753,18 @@ export function buildInterconnectedRoadNetwork(
       cYawCross + Math.PI,
       signalPhaseB
     );
-    const inStartS = spokeRoads[crossroadAnchorIdx].samples[3];
-    addTrafficSignalHead(
-      inStartS.position.x - inStartS.right.x * (branchHalf + 1.8),
-      inStartS.position.y,
-      inStartS.position.z - inStartS.right.z * (branchHalf + 1.8),
-      Math.atan2(inStartS.tangent.x, inStartS.tangent.z),
-      signalPhaseB
-    );
+    const spokeRefIdx = spokeAnchorByIdx.get(anch.idx);
+    if (spokeRefIdx !== undefined) {
+      const inStartS = spokeRoads[spokeRefIdx].samples[3];
+      addTrafficSignalHead(
+        inStartS.position.x - inStartS.right.x * (branchHalf + 1.8),
+        inStartS.position.y,
+        inStartS.position.z - inStartS.right.z * (branchHalf + 1.8),
+        Math.atan2(inStartS.tangent.x, inStartS.tangent.z),
+        signalPhaseB
+      );
+    }
 
-    // Yield/Stop sign at outer rejoin
     const rejSign = outEndS.position.clone().addScaledVector(outEndS.right, branchHalf + 1.5);
     addTrafficSign(
       rejSign.x,
@@ -1296,56 +1775,158 @@ export function buildInterconnectedRoadNetwork(
     );
   }
 
-  // 7. Build Highway Exit Slip Ramp off Main Loop merging smoothly into a South/West spoke
-  const rampAnchorCand = chosenAnchors.find((_, idx) => idx !== crossroadAnchorIdx && idx >= 1) ?? chosenAnchors[0];
-  if (rampAnchorCand) {
-    const targetSpoke = spokeRoads[chosenAnchors.indexOf(rampAnchorCand)];
-    const exitStartIdx = (rampAnchorCand.idx - 16 + nMain) % nMain;
-    let rampSafe = targetSpoke && targetSpoke.samples.length >= 16;
-    if (rampSafe) {
-      for (let k = -3; k <= 3; k++) {
-        const ci = (exitStartIdx + k + nMain) % nMain;
-        if (baySampleSet.has(ci) || isMainBridgeSample[ci] || junctionSampleSet.has(ci)) {
-          rampSafe = false;
-          break;
-        }
+  // 7. Interior Cross-Sector Connector Avenue linking two clear Spokes mid-basin
+  if (spokeRoads.length >= 2) {
+    let crossBuilt = false;
+    for (let a = 0; a < spokeRoads.length && !crossBuilt; a++) {
+      const b = (a + 1) % spokeRoads.length;
+      if (a === b) continue;
+      const sa = spokeRoads[a];
+      const sb = spokeRoads[b];
+      if (sa.samples.length < 14 || sb.samples.length < 14) continue;
+      const ia = Math.floor(sa.samples.length * 0.45);
+      const ib = Math.floor(sb.samples.length * 0.45);
+      const pa = sa.samples[ia].position.clone();
+      const pb = sb.samples[ib].position.clone();
+      const dist = pa.distanceTo(pb);
+      if (dist < 42 || dist > 160) continue;
+
+      const mid = pa.clone().lerp(pb, 0.5);
+      const toOut = mid.clone().sub(roundaboutCenter).setY(0);
+      if (toOut.lengthSq() > 1) {
+        toOut.normalize();
+        mid.addScaledVector(toOut, 12);
       }
-    }
-    if (rampSafe && targetSpoke) {
-      const sExit = mainSamples[exitStartIdx];
-      const inwardDir = sExit.right.clone().multiplyScalar(rampAnchorCand.inwardSign).setY(0).normalize();
-      const mergeIdx = Math.floor(targetSpoke.samples.length * 0.48);
-      const mergeS = targetSpoke.samples[mergeIdx];
+      const ctrl = [pa, mid, pb];
+      applyRiverElevationArch(ctrl, river);
+      const cCurve = new THREE.CatmullRomCurve3(ctrl, false, 'catmullrom', 0.45);
+      const cCount = Math.max(16, Math.round(cCurve.getLength() / 4.2));
+      const builtCross = sampleFromCurve(cCurve, cCount, false);
 
-      const r0 = sExit.position.clone().addScaledVector(inwardDir, mainHalf - 1.2);
-      const r1 = r0.clone().addScaledVector(sExit.tangent, 18).addScaledVector(inwardDir, 14);
-      r1.y = THREE.MathUtils.lerp(r0.y, mergeS.position.y, 0.45);
-      const r2 = mergeS.position.clone().addScaledVector(mergeS.tangent, -16).addScaledVector(inwardDir, -6);
-      r2.y = THREE.MathUtils.lerp(r0.y, mergeS.position.y, 0.8);
-      const r3 = mergeS.position.clone();
-
-      const rampCtrl = [r0, r1, r2, r3];
-      applyRiverElevationArch(rampCtrl, river);
-      const rampCurve = new THREE.CatmullRomCurve3(rampCtrl, false, 'catmullrom', 0.45);
-      const rampCount = Math.max(14, Math.round(rampCurve.getLength() / 4.2));
-      const builtRamp = sampleFromCurve(rampCurve, rampCount, false);
+      // Must stay well clear of roundabouts, main loop, and OTHER spokes
+      const otherSpokes = roads.filter((r) => r.id !== sa.id && r.id !== sb.id);
+      if (!isInteriorChainClear(builtCross.samples, mainSamples, otherSpokes, roundabouts, 22, 18, 3)) {
+        continue;
+      }
 
       const openLeft = new Set<number>();
       const openRight = new Set<number>();
       const openAll = new Set<number>();
-      for (let seg = 0; seg < rampCount - 1; seg++) {
-        if (seg <= 1 || seg >= rampCount - 3) {
+      for (let seg = 0; seg < cCount - 1; seg++) {
+        if (seg <= 1 || seg >= cCount - 3) {
           openLeft.add(seg);
           openRight.add(seg);
           openAll.add(seg);
         }
       }
 
-      markMainMouth(exitStartIdx, rampAnchorCand.inwardSign);
-      // Open target spoke along merge side
-      const spokeBuildArgs = (targetSpoke as unknown as { _buildArgs: { openLeft: Set<number>; openRight: Set<number> } })._buildArgs;
-      const mergeSide: 1 | -1 =
-        (r2.x - mergeS.position.x) * mergeS.right.x + (r2.z - mergeS.position.z) * mergeS.right.z >= 0 ? 1 : -1;
+      const openTargetSpoke = (sp: RoadSegmentChain, idx: number, towardPt: THREE.Vector3) => {
+        const ms = sp.samples[idx];
+        const bArgs = buildArgsMap.get(sp.id);
+        if (!bArgs) return;
+        const side: 1 | -1 =
+          (towardPt.x - ms.position.x) * ms.right.x + (towardPt.z - ms.position.z) * ms.right.z >= 0 ? 1 : -1;
+        for (let k = -2; k <= 1; k++) {
+          const sIdx = idx + k;
+          if (sIdx >= 0 && sIdx < sp.samples.length - 1) {
+            if (side === 1) bArgs.openRight.add(sIdx);
+            else bArgs.openLeft.add(sIdx);
+            sp.openMouthSegments.add(sIdx);
+          }
+        }
+      };
+      openTargetSpoke(sa, ia, mid);
+      openTargetSpoke(sb, ib, mid);
+
+      const crossChain: RoadSegmentChain = {
+        id: 'inner_crosstown',
+        name: 'Inner Crosstown Boulevard',
+        roadWidth: branchWidth * 0.92,
+        samples: builtCross.samples,
+        totalLength: builtCross.totalLength,
+        closed: false,
+        openMouthSegments: openAll,
+        outline: builtCross.samples
+          .filter((_, idx) => idx % 2 === 0 || idx === cCount - 1)
+          .map((sp) => ({ x: sp.position.x, z: sp.position.z })),
+        startMainIdx: null,
+        endMainIdx: null,
+      };
+      buildArgsMap.set('inner_crosstown', { openLeft, openRight });
+      roads.push(crossChain);
+
+      addJunctionApron(pa, branchHalf + 3.6);
+      addJunctionApron(pb, branchHalf + 3.6);
+      connections.push(
+        { fromRoadId: 'inner_crosstown', atEnd: 'end', atSampleIdx: cCount - 1, toRoadId: sb.id, toSampleIdx: Math.min(sb.samples.length - 2, ib + 2), toDir: 1 },
+        { fromRoadId: 'inner_crosstown', atEnd: 'start', atSampleIdx: 0, toRoadId: sa.id, toSampleIdx: Math.max(2, ia - 2), toDir: -1 }
+      );
+      crossBuilt = true;
+    }
+  }
+
+  // 8. Build up to 2 Highway Express Slip Ramps off Main Loop merging smoothly into Spokes
+  let builtRamps = 0;
+  for (let ai = 0; ai < chosenAnchors.length && builtRamps < 2; ai++) {
+    const anch = chosenAnchors[ai];
+    const spokeIdx = spokeAnchorByIdx.get(anch.idx);
+    if (spokeIdx === undefined) continue;
+    const targetSpoke = spokeRoads[spokeIdx];
+    if (!targetSpoke || targetSpoke.samples.length < 18) continue;
+
+    const exitStartIdx = (anch.idx - 18 + nMain) % nMain;
+    let rampSafe = true;
+    for (let k = -3; k <= 3; k++) {
+      const ci = (exitStartIdx + k + nMain) % nMain;
+      if (baySampleSet.has(ci) || isMainBridgeSample[ci] || junctionSampleSet.has(ci)) {
+        rampSafe = false;
+        break;
+      }
+    }
+    if (!rampSafe) continue;
+
+    const sExit = mainSamples[exitStartIdx];
+    const inwardDir = sExit.right.clone().multiplyScalar(anch.inwardSign).setY(0).normalize();
+    const mergeIdx = Math.floor(targetSpoke.samples.length * 0.56);
+    const mergeS = targetSpoke.samples[mergeIdx];
+
+    const r0 = sExit.position.clone().addScaledVector(inwardDir, mainHalf - 1.2);
+    const r1 = r0.clone().addScaledVector(sExit.tangent, 20).addScaledVector(inwardDir, 16);
+    r1.y = THREE.MathUtils.lerp(r0.y, mergeS.position.y, 0.45);
+    const r2 = mergeS.position.clone().addScaledVector(mergeS.tangent, -18).addScaledVector(inwardDir, -6);
+    r2.y = THREE.MathUtils.lerp(r0.y, mergeS.position.y, 0.8);
+    const r3 = mergeS.position.clone();
+
+    const rampCtrl = [r0, r1, r2, r3];
+    applyRiverElevationArch(rampCtrl, river);
+    const rampCurve = new THREE.CatmullRomCurve3(rampCtrl, false, 'catmullrom', 0.45);
+    const rampCount = Math.max(15, Math.round(rampCurve.getLength() / 4.2));
+    const builtRamp = sampleFromCurve(rampCurve, rampCount, false);
+
+    const otherRoadsForRamp = roads.filter((r) => r.id !== targetSpoke.id);
+    if (!isInteriorChainClear(builtRamp.samples, mainSamples, otherRoadsForRamp, roundabouts, 8, 16, 4)) {
+      continue;
+    }
+
+    const rampId = `highway_exit_ramp_${builtRamps}`;
+    builtRamps++;
+
+    const openLeft = new Set<number>();
+    const openRight = new Set<number>();
+    const openAll = new Set<number>();
+    for (let seg = 0; seg < rampCount - 1; seg++) {
+      if (seg <= 2 || seg >= rampCount - 4) {
+        openLeft.add(seg);
+        openRight.add(seg);
+        openAll.add(seg);
+      }
+    }
+
+    markMainMouth(exitStartIdx, anch.inwardSign);
+    const spokeBuildArgs = buildArgsMap.get(targetSpoke.id);
+    const mergeSide: 1 | -1 =
+      (r2.x - mergeS.position.x) * mergeS.right.x + (r2.z - mergeS.position.z) * mergeS.right.z >= 0 ? 1 : -1;
+    if (spokeBuildArgs) {
       for (let k = -2; k <= 1; k++) {
         const ms = mergeIdx + k;
         if (ms >= 0 && ms < targetSpoke.samples.length - 1) {
@@ -1354,69 +1935,66 @@ export function buildInterconnectedRoadNetwork(
           targetSpoke.openMouthSegments.add(ms);
         }
       }
-
-      const rampChain: RoadSegmentChain = {
-        id: 'highway_exit_ramp',
-        name: 'Plaza Express Exit',
-        roadWidth: branchWidth * 0.88,
-        samples: builtRamp.samples,
-        totalLength: builtRamp.totalLength,
-        closed: false,
-        openMouthSegments: openAll,
-        outline: builtRamp.samples.filter((_, idx) => idx % 2 === 0 || idx === rampCount - 1).map((s) => ({ x: s.position.x, z: s.position.z })),
-        startMainIdx: exitStartIdx,
-        endMainIdx: null,
-      };
-      (rampChain as unknown as { _buildArgs: { openLeft: Set<number>; openRight: Set<number> } })._buildArgs = {
-        openLeft,
-        openRight,
-      };
-      roads.push(rampChain);
-
-      junctions.push({
-        id: 'j_highway_exit',
-        name: 'Plaza Highway Exit',
-        type: 'highway_exit',
-        position: sExit.position.clone(),
-        radius: mainHalf + 7.0,
-        mainSampleIdx: exitStartIdx,
-        connectedRoadIds: ['main', 'highway_exit_ramp'],
-      });
-
-      connections.push(
-        { fromRoadId: 'main', atEnd: 'loop', atSampleIdx: exitStartIdx, toRoadId: 'highway_exit_ramp', toSampleIdx: 2, toDir: 1 },
-        { fromRoadId: 'highway_exit_ramp', atEnd: 'end', atSampleIdx: rampCount - 1, toRoadId: targetSpoke.id, toSampleIdx: Math.min(targetSpoke.samples.length - 2, mergeIdx + 2), toDir: 1 }
-      );
-
-      addJunctionApron(sExit.position, mainHalf + 4.4);
-      addJunctionApron(mergeS.position, branchHalf + 3.8);
-      addMainLaneArrow(exitStartIdx, rampAnchorCand.inwardSign);
-
-      // Highway green directional board before exit ramp
-      const exitBoardPos = mainSamples[(exitStartIdx - 5 + nMain) % nMain];
-      const boardSpot = exitBoardPos.position
-        .clone()
-        .addScaledVector(exitBoardPos.right, rampAnchorCand.inwardSign * (mainHalf + 2.6));
-      addTrafficSign(
-        boardSpot.x,
-        exitBoardPos.position.y,
-        boardSpot.z,
-        Math.atan2(-exitBoardPos.tangent.x, -exitBoardPos.tangent.z),
-        'direction',
-        'PLAZA EXIT',
-        rampAnchorCand.inwardSign === 1 ? '↗' : '↖'
-      );
     }
+
+    const rampChain: RoadSegmentChain = {
+      id: rampId,
+      name: builtRamps === 1 ? 'Plaza Express Exit' : 'Southbound Express Slip',
+      roadWidth: branchWidth * 0.88,
+      samples: builtRamp.samples,
+      totalLength: builtRamp.totalLength,
+      closed: false,
+      openMouthSegments: openAll,
+      outline: builtRamp.samples
+        .filter((_, idx) => idx % 2 === 0 || idx === rampCount - 1)
+        .map((sp) => ({ x: sp.position.x, z: sp.position.z })),
+      startMainIdx: exitStartIdx,
+      endMainIdx: null,
+    };
+    buildArgsMap.set(rampId, { openLeft, openRight });
+    roads.push(rampChain);
+
+    junctions.push({
+      id: `j_${rampId}`,
+      name: rampChain.name,
+      type: 'highway_exit',
+      position: sExit.position.clone(),
+      radius: mainHalf + 7.0,
+      mainSampleIdx: exitStartIdx,
+      connectedRoadIds: ['main', rampId],
+    });
+
+    connections.push(
+      { fromRoadId: 'main', atEnd: 'loop', atSampleIdx: exitStartIdx, toRoadId: rampId, toSampleIdx: 2, toDir: 1 },
+      { fromRoadId: rampId, atEnd: 'end', atSampleIdx: rampCount - 1, toRoadId: targetSpoke.id, toSampleIdx: Math.min(targetSpoke.samples.length - 2, mergeIdx + 2), toDir: 1 }
+    );
+
+    addJunctionApron(sExit.position, mainHalf + 4.4);
+    addJunctionApron(mergeS.position, branchHalf + 3.8);
+    addMainLaneArrow(exitStartIdx, anch.inwardSign);
+
+    const exitBoardPos = mainSamples[(exitStartIdx - 6 + nMain) % nMain];
+    const boardSpot = exitBoardPos.position
+      .clone()
+      .addScaledVector(exitBoardPos.right, anch.inwardSign * (mainHalf + 2.6));
+    addTrafficSign(
+      boardSpot.x,
+      exitBoardPos.position.y,
+      boardSpot.z,
+      Math.atan2(-exitBoardPos.tangent.x, -exitBoardPos.tangent.z),
+      'direction',
+      'PLAZA EXIT',
+      anch.inwardSign === 1 ? '↗' : '↖'
+    );
   }
 
-  // 8. Build Geometry Ribbons + River Bridges for All Secondary Roads
+  // 9. Build Geometry Ribbons + River Bridges for All Secondary Roads
   const streetPolePositions: Array<{ x: number; y: number; z: number; rotY: number }> = [];
 
   for (const r of roads) {
-    const args = (r as unknown as { _buildArgs?: { openLeft: Set<number>; openRight: Set<number> } })._buildArgs;
+    const args = buildArgsMap.get(r.id);
     const openLeft = args?.openLeft ?? r.openMouthSegments;
     const openRight = args?.openRight ?? r.openMouthSegments;
-    delete (r as unknown as { _buildArgs?: unknown })._buildArgs;
 
     buildRoadRibbonMeshes(
       group,
@@ -1436,7 +2014,6 @@ export function buildInterconnectedRoadNetwork(
     );
     buildBranchRiverBridges(group, spec, r.samples, river, r.roadWidth, quality);
 
-    // Streetlight poles along branch road shoulders (skip junction mouths)
     const halfR = r.roadWidth * 0.5;
     for (let i = 4; i < r.samples.length - 4; i += 6) {
       if (openLeft.has(i) || openRight.has(i)) continue;
@@ -1454,107 +2031,52 @@ export function buildInterconnectedRoadNetwork(
     }
   }
 
-  // 9. Build Roundabout Roadway + Landscaped Central Plaza Island + Perimeter Lights
-  // On CCW roundabout: -right = inner curb (closed everywhere), +right = outer curb (open at spoke mouths)
+  // 10. Build All Roundabouts (Central Grand Roundabout + Outer Grand Rotary) + Landscaped Islands
   const rbOpenLeft = new Set<number>();
-  buildRoadRibbonMeshes(
-    group,
-    rBuilt.samples,
-    rBuilt.totalLength,
-    roundaboutRoadWidth,
-    true,
-    rbOpenLeft,
-    roundaboutOpenSegs,
-    spec,
-    asphaltMat,
-    curbMat,
-    shoulderMat,
-    wallMat,
-    stripMat,
-    quality
-  );
+  for (const rb of roundabouts) {
+    buildRoadRibbonMeshes(
+      group,
+      rb.samples,
+      rb.totalLength,
+      rb.roadWidth,
+      true,
+      rbOpenLeft,
+      rb.openMouthSegments,
+      spec,
+      asphaltMat,
+      curbMat,
+      shoulderMat,
+      wallMat,
+      stripMat,
+      quality
+    );
 
-  const roundaboutData: RoundaboutData = {
-    id: 'roundabout',
-    name: 'Plaza Roundabout',
-    center: roundaboutCenter,
-    y: roundaboutY,
-    innerRadius,
-    outerRadius,
-    centerRadius,
-    roadWidth: roundaboutRoadWidth,
-    samples: rBuilt.samples,
-    totalLength: rBuilt.totalLength,
-    openMouthSegments: roundaboutOpenSegs,
-    mouthSampleIndices,
-    outline: rBuilt.samples.filter((_, idx) => idx % 2 === 0).map((s) => ({ x: s.position.x, z: s.position.z })),
-  };
-  const roundabouts: RoundaboutData[] = [roundaboutData];
+    const isCentral = rb.id === 'roundabout';
+    buildRoundaboutIslandDecor(
+      group,
+      spec,
+      rb.center,
+      rb.y,
+      rb.innerRadius,
+      isCentral ? 8 : 6,
+      isCentral ? 7.4 : 5.8
+    );
 
-  // Central Landscaped Roundabout Island (Grass turf, stone plaza rim, monument spire, 4 trees)
-  const islandLawn = new THREE.Mesh(
-    new THREE.CylinderGeometry(innerRadius - 1.1, innerRadius - 0.8, 0.55, 28),
-    new THREE.MeshStandardMaterial({ color: spec.id === 'desert_highway' ? 0xb45309 : 0x3b8c42, roughness: 0.9 })
-  );
-  islandLawn.position.set(roundaboutCenter.x, roundaboutY + 0.25, roundaboutCenter.z);
-  islandLawn.receiveShadow = true;
-  group.add(islandLawn);
-
-  const islandPedestal = new THREE.Mesh(
-    new THREE.CylinderGeometry(3.2, 3.8, 0.9, 16),
-    new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.72 })
-  );
-  islandPedestal.position.set(roundaboutCenter.x, roundaboutY + 0.85, roundaboutCenter.z);
-  group.add(islandPedestal);
-
-  const monumentSpire = new THREE.Mesh(
-    new THREE.ConeGeometry(1.15, 5.8, 6),
-    new THREE.MeshStandardMaterial({
-      color: spec.isNight ? spec.accentColor : 0xe2e8f0,
-      emissive: spec.isNight ? spec.accentColor : 0x000000,
-      emissiveIntensity: spec.isNight ? 0.9 : 0,
-      metalness: 0.55,
-      roughness: 0.35,
-    })
-  );
-  monumentSpire.position.set(roundaboutCenter.x, roundaboutY + 4.1, roundaboutCenter.z);
-  group.add(monumentSpire);
-
-  // 4 ornamental trees on the roundabout island
-  const islandTrunkGeo = new THREE.CylinderGeometry(0.14, 0.22, 1.9, 6);
-  const islandTrunkMat = new THREE.MeshStandardMaterial({ color: 0x5c3a21, roughness: 0.9 });
-  const islandCanopyGeo = new THREE.IcosahedronGeometry(1.45, 1);
-  const islandCanopyMat = new THREE.MeshStandardMaterial({
-    color: spec.id === 'snow_alpine' ? 0x2c5243 : 0x3f8f45,
-    roughness: 0.84,
-    flatShading: true,
-  });
-  for (let ti = 0; ti < 4; ti++) {
-    const a = (ti / 4) * Math.PI * 2 + Math.PI / 4;
-    const tx = roundaboutCenter.x + Math.cos(a) * (innerRadius * 0.58);
-    const tz = roundaboutCenter.z + Math.sin(a) * (innerRadius * 0.58);
-    const trunk = new THREE.Mesh(islandTrunkGeo, islandTrunkMat);
-    trunk.position.set(tx, roundaboutY + 1.4, tz);
-    const canopy = new THREE.Mesh(islandCanopyGeo, islandCanopyMat);
-    canopy.position.set(tx, roundaboutY + 3.0, tz);
-    group.add(trunk, canopy);
+    for (let i = 0; i < rb.samples.length; i += 8) {
+      if (rb.openMouthSegments.has(i)) continue;
+      const s = rb.samples[i];
+      const px = s.position.x + s.right.x * (rb.roadWidth * 0.5 + 2.2);
+      const pz = s.position.z + s.right.z * (rb.roadWidth * 0.5 + 2.2);
+      streetPolePositions.push({
+        x: px,
+        y: s.position.y,
+        z: pz,
+        rotY: Math.atan2(-s.right.x, -s.right.z),
+      });
+    }
   }
 
-  // Roundabout perimeter streetlights (between spoke mouths)
-  for (let i = 0; i < rSampleCount; i += 8) {
-    if (roundaboutOpenSegs.has(i)) continue;
-    const s = rBuilt.samples[i];
-    const px = s.position.x + s.right.x * (roundaboutRoadWidth * 0.5 + 2.2);
-    const pz = s.position.z + s.right.z * (roundaboutRoadWidth * 0.5 + 2.2);
-    streetPolePositions.push({
-      x: px,
-      y: s.position.y,
-      z: pz,
-      rotY: Math.atan2(-s.right.x, -s.right.z),
-    });
-  }
-
-  // 10. Instanced Streetlights for All Interconnected Branch Roads & Roundabout
+  // 11. Instanced Streetlights for All Branch Roads & Roundabouts
   if (streetPolePositions.length > 0) {
     const dummy = new THREE.Object3D();
     const poleGeo = new THREE.CylinderGeometry(0.12, 0.17, 6.2, 8);
@@ -1590,11 +2112,14 @@ export function buildInterconnectedRoadNetwork(
     group.add(poles, arms, lamps);
   }
 
-  // 11. Scenery Clearance & Terrain Flattening Helpers
+  // 12. Scenery Clearance & Terrain Flattening Helpers (covering ALL roundabouts and roads)
   const isClearOfNetwork = (x: number, z: number, minDist: number): boolean => {
-    const dxC = x - roundaboutCenter.x;
-    const dzC = z - roundaboutCenter.z;
-    if (Math.hypot(dxC, dzC) < outerRadius + minDist + 3.5) return false;
+    for (let ri = 0; ri < roundabouts.length; ri++) {
+      const rb = roundabouts[ri];
+      const dxC = x - rb.center.x;
+      const dzC = z - rb.center.z;
+      if (Math.hypot(dxC, dzC) < rb.outerRadius + minDist + 3.5) return false;
+    }
 
     for (const r of roads) {
       const clearD = r.roadWidth * 0.5 + minDist + 2.5;
@@ -1610,16 +2135,19 @@ export function buildInterconnectedRoadNetwork(
   };
 
   const sampleTerrainFlattenY = (wx: number, wz: number): number | null => {
-    const distC = Math.hypot(wx - roundaboutCenter.x, wz - roundaboutCenter.z);
-    if (distC < outerRadius + 8) {
-      return roundaboutY - 0.38;
+    for (let ri = 0; ri < roundabouts.length; ri++) {
+      const rb = roundabouts[ri];
+      const distC = Math.hypot(wx - rb.center.x, wz - rb.center.z);
+      if (distC < rb.outerRadius + 9) {
+        return rb.y - 0.38;
+      }
     }
 
     let bestD2 = Infinity;
     let bestY = 0;
     let bestCorridor = 12;
     for (const r of roads) {
-      const cw = r.roadWidth * 0.5 + 7.5;
+      const cw = r.roadWidth * 0.5 + 8.0;
       for (let i = 0; i < r.samples.length; i++) {
         const p = r.samples[i].position;
         const dx = wx - p.x;
@@ -1640,7 +2168,7 @@ export function buildInterconnectedRoadNetwork(
     return null;
   };
 
-  // 12. Multi-Road Surface Sampling Helper (smoothly chooses best-matching road/roundabout)
+  // 13. Multi-Road Surface Sampling Helper
   const projectChain = (
     x: number,
     z: number,
@@ -1732,82 +2260,93 @@ export function buildInterconnectedRoadNetwork(
     mainSamples: RoadSample[],
     mainRoadWidth: number,
     hintIdx?: number,
-    hintRoadId?: string
+    hintRoadId?: string,
+    lockToHintRoad = false
   ): RoadHeightHit => {
-    const mainHit = projectChain(x, z, mainSamples, true, hintRoadId === 'main' ? hintIdx : undefined);
-    const mainDist = Math.sqrt(mainHit.dist2);
-
-    let best: RoadHeightHit = {
-      y: mainHit.y,
-      slopeY: mainHit.slopeY,
-      tangentX: mainHit.tangentX,
-      tangentZ: mainHit.tangentZ,
-      nearestIdx: mainHit.nearestIdx,
-      distToCenter: mainDist,
-      roadId: 'main',
-      roadName: `${spec.name} Main Loop`,
-      roadWidth: mainRoadWidth,
-      nearJunctionRadius: 0,
+    const computeHit = (
+      id: string,
+      name: string,
+      width: number,
+      samples: RoadSample[],
+      closed: boolean
+    ): RoadHeightHit => {
+      const hit = projectChain(x, z, samples, closed, hintRoadId === id ? hintIdx : undefined);
+      const d = Math.sqrt(hit.dist2);
+      return {
+        y: hit.y,
+        slopeY: hit.slopeY,
+        tangentX: hit.tangentX,
+        tangentZ: hit.tangentZ,
+        nearestIdx: hit.nearestIdx,
+        distToCenter: d,
+        roadId: id,
+        roadName: name,
+        roadWidth: width,
+        nearJunctionRadius: 0,
+      };
     };
-    let bestSignedEdge = mainDist - mainRoadWidth * 0.5;
 
-    // Slight hysteresis for current road at exact junction center so transitions don't flutter
-    if (hintRoadId === 'main') bestSignedEdge -= 0.4;
+    const addJunctionRadius = (res: RoadHeightHit) => {
+      for (let ji = 0; ji < junctions.length; ji++) {
+        const j = junctions[ji];
+        const d = Math.hypot(x - j.position.x, z - j.position.z);
+        if (d < j.radius) {
+          res.nearJunctionRadius = Math.max(res.nearJunctionRadius, j.radius);
+        }
+      }
+      return res;
+    };
+
+    if (lockToHintRoad && hintRoadId) {
+      if (hintRoadId === 'main') {
+        const h = computeHit('main', `${spec.name} Main Loop`, mainRoadWidth, mainSamples, true);
+        if (h.distToCenter <= mainRoadWidth + 32) return addJunctionRadius(h);
+      } else {
+        const r = roads.find((rd) => rd.id === hintRoadId);
+        if (r) {
+          const h = computeHit(r.id, r.name, r.roadWidth, r.samples, false);
+          if (h.distToCenter <= r.roadWidth + 24) return addJunctionRadius(h);
+        }
+        const rb = roundabouts.find((rdb) => rdb.id === hintRoadId);
+        if (rb) {
+          const h = computeHit(rb.id, rb.name, rb.roadWidth, rb.samples, true);
+          if (h.distToCenter <= rb.roadWidth + 24) return addJunctionRadius(h);
+        }
+      }
+    }
+
+    const mainHit = computeHit('main', `${spec.name} Main Loop`, mainRoadWidth, mainSamples, true);
+    let best: RoadHeightHit = mainHit;
+    let bestSignedEdge = mainHit.distToCenter - mainRoadWidth * 0.5;
+    if (hintRoadId === 'main' && mainHit.distToCenter <= mainRoadWidth * 0.56) {
+      bestSignedEdge -= 2.4;
+    }
 
     for (const r of roads) {
-      const hit = projectChain(x, z, r.samples, false, hintRoadId === r.id ? hintIdx : undefined);
-      const d = Math.sqrt(hit.dist2);
-      let signedEdge = d - r.roadWidth * 0.5;
-      if (hintRoadId === r.id) signedEdge -= 0.4;
+      const hit = computeHit(r.id, r.name, r.roadWidth, r.samples, false);
+      let signedEdge = hit.distToCenter - r.roadWidth * 0.5;
+      if (hintRoadId === r.id && hit.distToCenter <= r.roadWidth * 0.58) {
+        signedEdge -= 2.4;
+      }
       if (signedEdge < bestSignedEdge) {
         bestSignedEdge = signedEdge;
-        best = {
-          y: hit.y,
-          slopeY: hit.slopeY,
-          tangentX: hit.tangentX,
-          tangentZ: hit.tangentZ,
-          nearestIdx: hit.nearestIdx,
-          distToCenter: d,
-          roadId: r.id,
-          roadName: r.name,
-          roadWidth: r.roadWidth,
-          nearJunctionRadius: 0,
-        };
+        best = hit;
       }
     }
 
     for (const rb of roundabouts) {
-      const hit = projectChain(x, z, rb.samples, true, hintRoadId === rb.id ? hintIdx : undefined);
-      const d = Math.sqrt(hit.dist2);
-      let signedEdge = d - rb.roadWidth * 0.5;
-      if (hintRoadId === rb.id) signedEdge -= 0.4;
+      const hit = computeHit(rb.id, rb.name, rb.roadWidth, rb.samples, true);
+      let signedEdge = hit.distToCenter - rb.roadWidth * 0.5;
+      if (hintRoadId === rb.id && hit.distToCenter <= rb.roadWidth * 0.58) {
+        signedEdge -= 2.4;
+      }
       if (signedEdge < bestSignedEdge) {
         bestSignedEdge = signedEdge;
-        best = {
-          y: hit.y,
-          slopeY: hit.slopeY,
-          tangentX: hit.tangentX,
-          tangentZ: hit.tangentZ,
-          nearestIdx: hit.nearestIdx,
-          distToCenter: d,
-          roadId: rb.id,
-          roadName: rb.name,
-          roadWidth: rb.roadWidth,
-          nearJunctionRadius: 0,
-        };
+        best = hit;
       }
     }
 
-    // Check proximity to any junction throat to relax containment envelope
-    for (let ji = 0; ji < junctions.length; ji++) {
-      const j = junctions[ji];
-      const d = Math.hypot(x - j.position.x, z - j.position.z);
-      if (d < j.radius) {
-        best.nearJunctionRadius = Math.max(best.nearJunctionRadius, j.radius);
-      }
-    }
-
-    return best;
+    return addJunctionRadius(best);
   };
 
   const getNearestJunctionAhead = (
@@ -1837,8 +2376,7 @@ export function buildInterconnectedRoadNetwork(
   let lastSignalBucket = -1;
   const updateSignals = (elapsed: number) => {
     if (!hasTrafficLights) return;
-    // 20s full cycle: 0..8s A Green/B Red, 8..10s A Amber/B Red, 10..18s A Red/B Green, 18..20s A Red/B Amber
-    const bucket = Math.floor((elapsed % 20) * 0.5); // changes every 2s
+    const bucket = Math.floor((elapsed % 20) * 0.5);
     if (bucket === lastSignalBucket) return;
     lastSignalBucket = bucket;
 

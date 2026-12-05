@@ -28,6 +28,7 @@ export type FuelGradeId = 'regular' | 'plus' | 'premium' | 'diesel';
 export type GasTrafficMode = 'wait' | 'nowait' | 'off';
 
 export type CarChassisStyle =
+  | 'spider'
   | 'supercar'
   | 'formula'
   | 'muscle'
@@ -38,7 +39,13 @@ export type CarChassisStyle =
   | 'pickup'
   | 'rally'
   | 'van'
-  | 'buggy';
+  | 'buggy'
+  | 'mini_box'
+  | 'sedan'
+  | 'bus'
+  | 'box_truck'
+  | 'semi_truck'
+  | 'ambulance';
 
 export type PaintFinish = 'metallic' | 'matte' | 'pearl' | 'carbon';
 
@@ -69,6 +76,7 @@ export interface CarSpec {
   category: string;
   tagline: string;
   chassisStyle: CarChassisStyle;
+  playerOnly?: boolean;
   price: number;
   unlockLevel: number;
   defaultColor: string;

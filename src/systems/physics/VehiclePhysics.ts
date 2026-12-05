@@ -37,15 +37,20 @@ export interface EffectiveCarPhysics {
 
 function getTankCapacityForStyle(style: CarSpec['chassisStyle']): number {
   switch (style) {
+    case 'mini_box':
+      return 38;
     case 'formula':
       return 48;
     case 'tuner':
     case 'rally':
     case 'buggy':
       return 56;
+    case 'sedan':
+      return 58;
+    case 'spider':
     case 'supercar':
     case 'endurance':
-      return 62;
+      return 64;
     case 'muscle':
       return 68;
     case 'hyper_ev':
@@ -56,6 +61,14 @@ function getTankCapacityForStyle(style: CarSpec['chassisStyle']): number {
       return 86;
     case 'pickup':
       return 96;
+    case 'ambulance':
+      return 115;
+    case 'box_truck':
+      return 155;
+    case 'semi_truck':
+      return 260;
+    case 'bus':
+      return 280;
     default:
       return 60;
   }

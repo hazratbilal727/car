@@ -610,6 +610,12 @@ export function Garage({
                     <span className="text-sky-400 font-mono-num tracking-wider">SELECTED</span>
                   </>
                 )}
+                {car.playerOnly && (
+                  <>
+                    <span className="text-slate-600">·</span>
+                    <span className="text-amber-300 font-mono-num tracking-wider">PLAYER EXCLUSIVE</span>
+                  </>
+                )}
                 {!isUnlocked && (
                   <>
                     <span className="text-slate-600">·</span>

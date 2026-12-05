@@ -325,15 +325,22 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
         '#64748b',
       ];
 
+      const trafficCarPool = CAR_SPECS.filter((c) => !c.playerOnly);
+      const trafficPool = trafficCarPool.length > 0 ? trafficCarPool : CAR_SPECS;
+      const pickTrafficPaint = (spec: (typeof CAR_SPECS)[number], fallbackColor: string) =>
+        spec.id === 'city_taxi' || spec.id === 'ems_ambulance' || spec.id === 'metro_bus'
+          ? spec.defaultColor
+          : fallbackColor;
+
       // Same-lane right-side cruising traffic ahead of player
       for (let t = 0; t < sameCount; t++) {
         const spawnIdx = (24 + Math.floor((t / sameCount) * (sampleCount - 44))) % sampleCount;
         const s = track.samples[spawnIdx];
         const spawnPos = s.position.clone().addScaledVector(s.right, track.roadWidth * 0.23);
         const heading = Math.atan2(-s.tangent.x, -s.tangent.z);
-        const tSpec = CAR_SPECS[(t * 3 + 1) % CAR_SPECS.length];
+        const tSpec = trafficPool[(t * 3 + 1) % trafficPool.length];
         const tCfg: CarCustomization = {
-          paintColor: trafficColors[(t + 3) % trafficColors.length],
+          paintColor: pickTrafficPaint(tSpec, trafficColors[(t + 3) % trafficColors.length]),
           paintFinish: 'metallic',
           rimStyle: tSpec.defaultRimStyle,
           rimColor: '#cbd5e1',
@@ -369,16 +376,17 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
       }
 
       // Pre-populate Station #0 with 1-2 vehicles actively refueling so players see live station activity right away
+      const compactSameTraffic = sameLaneTraffic.filter((tv) => tv.physics.dimensions.length <= 6.25);
       if (
         track.gasStations.length > 0 &&
         useSettingsStore.getState().gasTrafficMode !== 'off' &&
-        sameLaneTraffic.length >= 2
+        compactSameTraffic.length >= 1
       ) {
         const st0 = track.gasStations[0];
         const preAssign: Array<{ tv: VehicleRuntime; pb: BuiltFuelPumpBay; timer: number }> = [];
-        if (st0.pumpBays[2]) preAssign.push({ tv: sameLaneTraffic[0], pb: st0.pumpBays[2], timer: 14.5 });
-        if (sameLaneTraffic.length >= 3 && st0.pumpBays[1]) {
-          preAssign.push({ tv: sameLaneTraffic[1], pb: st0.pumpBays[1], timer: 10.5 });
+        if (st0.pumpBays[2]) preAssign.push({ tv: compactSameTraffic[0], pb: st0.pumpBays[2], timer: 14.5 });
+        if (compactSameTraffic.length >= 2 && st0.pumpBays[1]) {
+          preAssign.push({ tv: compactSameTraffic[1], pb: st0.pumpBays[1], timer: 10.5 });
         }
         for (const item of preAssign) {
           const { tv, pb, timer } = item;
@@ -415,9 +423,9 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
         const s = track.samples[spawnIdx];
         const spawnPos = s.position.clone().addScaledVector(s.right, -track.roadWidth * 0.26);
         const heading = Math.atan2(s.tangent.x, s.tangent.z);
-        const tSpec = CAR_SPECS[(t * 2 + 2) % CAR_SPECS.length];
+        const tSpec = trafficPool[(t * 2 + 2) % trafficPool.length];
         const tCfg: CarCustomization = {
-          paintColor: trafficColors[t % trafficColors.length],
+          paintColor: pickTrafficPaint(tSpec, trafficColors[t % trafficColors.length]),
           paintFinish: 'metallic',
           rimStyle: tSpec.defaultRimStyle,
           rimColor: '#cbd5e1',
@@ -452,18 +460,18 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
         rigs.set(tRuntime.id, tRig);
       }
 
-      // Interconnected Branch & Roundabout Traffic
-      if (track.roundabouts.length > 0) {
-        const rb = track.roundabouts[0];
+      // Interconnected Branch & Roundabout Traffic across ALL roundabouts & expanded roads
+      for (let rbIdx = 0; rbIdx < track.roundabouts.length; rbIdx++) {
+        const rb = track.roundabouts[rbIdx];
         const rbCount = isSoftwareGl ? 1 : 2;
         for (let rbi = 0; rbi < rbCount; rbi++) {
           const spawnIdx = Math.floor((rbi / rbCount) * rb.samples.length) % rb.samples.length;
           const s = rb.samples[spawnIdx];
           const spawnPos = s.position.clone().addScaledVector(s.right, rb.roadWidth * 0.20);
           const heading = Math.atan2(-s.tangent.x, -s.tangent.z);
-          const tSpec = CAR_SPECS[(rbi * 2 + 4) % CAR_SPECS.length];
+          const tSpec = trafficPool[(rbIdx * 3 + rbi * 2 + 4) % trafficPool.length];
           const tCfg: CarCustomization = {
-            paintColor: trafficColors[(rbi + 5) % trafficColors.length],
+            paintColor: pickTrafficPaint(tSpec, trafficColors[(rbIdx * 2 + rbi + 5) % trafficColors.length]),
             paintFinish: 'metallic',
             rimStyle: tSpec.defaultRimStyle,
             rimColor: '#cbd5e1',
@@ -473,7 +481,7 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
           };
           const tRuntime = spawnVehicleRigidBody(
             physicsCtx,
-            `traffic_rb_${rbi}`,
+            `traffic_rb_${rbIdx}_${rbi}`,
             false,
             tSpec,
             tCfg,
@@ -489,7 +497,7 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
           );
           sameLaneTraffic.push(tRuntime);
           allTraffic.push(tRuntime);
-          trafficProfiles.set(tRuntime.id, createTrafficDriverProfile(rbi + 10, 'same'));
+          trafficProfiles.set(tRuntime.id, createTrafficDriverProfile(rbIdx * 4 + rbi + 10, 'same'));
 
           const tRig = createProceduralCar(tSpec, tCfg, {
             renderer,
@@ -504,7 +512,7 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
       }
 
       if (track.roads.length > 0) {
-        const branchCarCount = Math.min(track.roads.length, Math.max(2, Math.round(3 * totalTrafficFactor)));
+        const branchCarCount = Math.min(track.roads.length, Math.max(3, Math.round(track.roads.length * 0.72 * totalTrafficFactor)));
         for (let bi = 0; bi < branchCarCount; bi++) {
           const road = track.roads[bi % track.roads.length];
           const midIdx = Math.floor(road.samples.length * 0.5);
@@ -516,9 +524,9 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
             laneType === 'same'
               ? Math.atan2(-s.tangent.x, -s.tangent.z)
               : Math.atan2(s.tangent.x, s.tangent.z);
-          const tSpec = CAR_SPECS[(bi * 3 + 5) % CAR_SPECS.length];
+          const tSpec = trafficPool[(bi * 3 + 5) % trafficPool.length];
           const tCfg: CarCustomization = {
-            paintColor: trafficColors[(bi + 7) % trafficColors.length],
+            paintColor: pickTrafficPaint(tSpec, trafficColors[(bi + 7) % trafficColors.length]),
             paintFinish: 'metallic',
             rimStyle: tSpec.defaultRimStyle,
             rimColor: '#cbd5e1',
@@ -559,11 +567,17 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
         }
       }
 
-      // Initial camera placement behind player
+      // Initial camera placement behind player (scaled for buses & trucks)
       const p0 = playerRuntime.currPos;
+      const camExtraLen = Math.max(0, playerCarSpec.physics.dimensions.length - 5.0);
+      const camExtraHeight = Math.max(0, playerCarSpec.physics.dimensions.height - 1.85);
       _fwd.set(-Math.sin(playerRuntime.heading), 0, -Math.cos(playerRuntime.heading));
-      camera.position.set(p0.x - _fwd.x * 8.0, p0.y + 3.0, p0.z - _fwd.z * 8.0);
-      _camSmoothedLook.set(p0.x + _fwd.x * 8, p0.y + 1.0, p0.z + _fwd.z * 8);
+      camera.position.set(
+        p0.x - _fwd.x * (8.0 + camExtraLen * 0.85),
+        p0.y + 3.0 + camExtraHeight * 1.15,
+        p0.z - _fwd.z * (8.0 + camExtraLen * 0.85)
+      );
+      _camSmoothedLook.set(p0.x + _fwd.x * 8, p0.y + 1.0 + camExtraHeight * 0.35, p0.z + _fwd.z * 8);
       camera.lookAt(_camSmoothedLook);
 
       if (!isSoftwareGl) {
@@ -724,9 +738,11 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
         const distanceM = Math.hypot(dx, dz);
         const localLat = dx * candidate.right.x + dz * candidate.right.z;
         const localLon = dx * candidate.tangent.x + dz * candidate.tangent.z;
+        const halfBayLat = Math.max(candidate.bayWidth * 0.56, playerRuntime.physics.dimensions.width * 0.56);
+        const halfBayLon = Math.max(candidate.bayLength * 0.54, playerRuntime.physics.dimensions.length * 0.56);
         const insideBay =
-          Math.abs(localLat) < candidate.bayWidth * 0.56 &&
-          Math.abs(localLon) < candidate.bayLength * 0.54;
+          Math.abs(localLat) < halfBayLat &&
+          Math.abs(localLon) < halfBayLon;
 
         const headingAlign = Math.abs(Math.cos(playerRuntime.heading - candidate.heading));
         const alignmentPct = Math.round(headingAlign * 100);
@@ -829,9 +845,10 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
         const occupiedByOther = Boolean(occ) && gasTrafficMode === 'wait';
         const waitRemainingSec = occ ? Math.max(1, Math.ceil(occ.remainingSec)) : 0;
 
-        // Allow detecting the pump even while queued ~5-9m behind an actively fueling vehicle
+        // Allow detecting the pump even while queued ~5-9m behind an actively fueling vehicle (or driving an elongated bus/truck)
+        const pumpDockRadius = playerRuntime.physics.dimensions.length > 6.0 ? 6.2 : 4.5;
         const atPump =
-          bestPump !== null && (bestPumpDist < 4.5 || (occupiedByOther && bestPumpDist < 9.5));
+          bestPump !== null && (bestPumpDist < pumpDockRadius || (occupiedByOther && bestPumpDist < 9.5));
         const showStationHud = bestPump !== null && (bestPumpDist < 19.5 || bestStationDist < 26);
 
         const stationForHud =
@@ -894,7 +911,7 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
             Math.hypot(playerRuntime.currPos.x - j.position.x, playerRuntime.currPos.z - j.position.z) <
             j.radius + 2
         );
-        const isRoundabout = playerRuntime.currentRoadId === 'roundabout';
+        const isRoundabout = playerRuntime.currentRoadId.startsWith('roundabout');
         const wrongLane =
           !inJunction &&
           playerRuntime.speedMs > 5 &&
@@ -1168,7 +1185,8 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
               playerRuntime.currPos,
               hornActive,
               liveGasMode,
-              FIXED_DT
+              FIXED_DT,
+              playerRuntime.physics.dimensions.length
             );
             stepVehiclePhysics(tv, tInCtrl, track, FIXED_DT);
           }
@@ -1539,8 +1557,9 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
 
           _fwd.set(-Math.sin(interpHeading), 0, -Math.cos(interpHeading));
           _right.set(Math.cos(interpHeading), 0, -Math.sin(interpHeading));
-          const rearX = _interpPos.x - _fwd.x * 1.45;
-          const rearZ = _interpPos.z - _fwd.z * 1.45;
+          const rearDist = playerCarSpec.physics.dimensions.length * 0.42;
+          const rearX = _interpPos.x - _fwd.x * rearDist;
+          const rearZ = _interpPos.z - _fwd.z * rearDist;
 
           if (playerRuntime.isDrifting && Math.random() < 0.65) {
             for (const side of [-0.85, 0.85]) {
@@ -1689,7 +1708,8 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
 
         if (camMode === 'hood') {
           const hoodEyeY = Math.max(1.16, playerCarSpec.physics.dimensions.height * 0.72);
-          _camDesired.set(playerPos.x + _fwd.x * 0.72, playerPos.y + hoodEyeY, playerPos.z + _fwd.z * 0.72);
+          const hoodFwd = Math.max(0.72, playerCarSpec.physics.dimensions.length * 0.24);
+          _camDesired.set(playerPos.x + _fwd.x * hoodFwd, playerPos.y + hoodEyeY, playerPos.z + _fwd.z * hoodFwd);
           _camTarget.set(
             playerPos.x + _fwd.x * 24,
             playerPos.y + hoodEyeY - 0.22 + playerRuntime.roadSlopePitch * 12,
@@ -1708,9 +1728,9 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
           camera.lookAt(_camTarget);
         } else if (camMode === 'top') {
           _camDesired.set(
-            playerPos.x - _fwd.x * 8.0,
-            playerPos.y + 19.5,
-            playerPos.z - _fwd.z * 8.0
+            playerPos.x - _fwd.x * (8.0 + camExtraLen * 0.5),
+            playerPos.y + 19.5 + camExtraLen * 1.15,
+            playerPos.z - _fwd.z * (8.0 + camExtraLen * 0.5)
           );
           _camTarget.set(
             playerPos.x + _fwd.x * 3.5,
@@ -1723,9 +1743,9 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
           camera.lookAt(_camSmoothedLook);
         } else {
           const accelPull = playerRuntime.isNitroActive ? 0.65 : playerInput.throttle * 0.25 - playerInput.brake * 0.35;
-          const baseDist = camMode === 'far' ? 10.6 : 7.5;
+          const baseDist = (camMode === 'far' ? 10.6 : 7.5) + camExtraLen * 0.85;
           const dist = baseDist + accelPull;
-          const height = camMode === 'far' ? 3.95 : 2.8;
+          const height = (camMode === 'far' ? 3.95 : 2.8) + camExtraHeight * 1.15;
 
           _camDesired.set(
             playerPos.x - _fwd.x * dist,
@@ -1770,7 +1790,7 @@ export function GameCanvas({ touchInputRef }: GameCanvasProps) {
 
           _camTarget.set(
             playerPos.x + _fwd.x * 8.5,
-            playerPos.y + 1.05 + playerRuntime.roadSlopePitch * 4.0,
+            playerPos.y + 1.05 + camExtraHeight * 0.45 + playerRuntime.roadSlopePitch * 4.0,
             playerPos.z + _fwd.z * 8.5
           );
 

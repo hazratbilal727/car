@@ -97,6 +97,14 @@ function findStationAndPump(
   return null;
 }
 
+function getVehicleSeedInt(traffic: VehicleRuntime): number {
+  let hash = 0;
+  for (let i = 0; i < traffic.id.length; i++) {
+    hash = (hash * 31 + traffic.id.charCodeAt(i)) | 0;
+  }
+  return Math.abs(hash);
+}
+
 /**
  * Multi-road two-way civilian traffic controller:
  * - Supports main loop, central roundabout plaza, 4-way crossroads, highway exit ramps,
@@ -113,14 +121,16 @@ export function computeTrafficVehicleInput(
   playerPos: THREE.Vector3,
   playerHornActive: boolean,
   gasTrafficMode: GasTrafficMode,
-  dt: number
+  dt: number,
+  playerLength = 4.9
 ): VehicleInput {
   const pos = traffic.body.translation();
   let roadId = traffic.currentRoadId;
   let roadSamples = track.getRoadSamples(roadId);
   let roadWidth = track.getRoadWidth(roadId);
   let sampleCount = roadSamples.length;
-  let isClosed = roadId === 'main' || roadId === 'roundabout';
+  let isRoundabout = roadId.startsWith('roundabout');
+  let isClosed = roadId === 'main' || isRoundabout;
 
   if (profile.branchCooldown > 0) {
     profile.branchCooldown = Math.max(0, profile.branchCooldown - dt);
@@ -137,48 +147,64 @@ export function computeTrafficVehicleInput(
 
   // Handle transitions at open-road ends or optional branching from closed loops
   let stepDir = profile.direction === 'same' ? 1 : -1;
-  const curIdx = THREE.MathUtils.clamp(traffic.nearestTrackIdx, 0, sampleCount - 1);
+  const curIdx = THREE.MathUtils.clamp(traffic.nearestTrackIdx, 0, Math.max(0, sampleCount - 1));
+  const vehicleSeed = getVehicleSeedInt(traffic);
 
   if (profile.fuelState === 'cruise') {
     if (!isClosed) {
       if (stepDir === 1 && curIdx >= sampleCount - 4) {
-        const conn = track.connections.find((c) => c.fromRoadId === roadId && c.atEnd === 'end');
-        if (conn) {
-          roadId = conn.toRoadId;
-          traffic.currentRoadId = roadId;
-          traffic.nearestTrackIdx = conn.toSampleIdx;
-          profile.direction = conn.toDir === 1 ? 'same' : 'oncoming';
-          profile.baseLaneOffset = profile.direction === 'same' ? 0.45 : -0.48;
-          profile.branchCooldown = 7.0;
-          roadSamples = track.getRoadSamples(roadId);
-          roadWidth = track.getRoadWidth(roadId);
-          sampleCount = roadSamples.length;
-          isClosed = roadId === 'main' || roadId === 'roundabout';
-          stepDir = profile.direction === 'same' ? 1 : -1;
+        const matches = track.connections.filter((c) => c.fromRoadId === roadId && c.atEnd === 'end');
+        if (matches.length > 0) {
+          const conn = matches[(vehicleSeed + curIdx) % matches.length] ?? matches[0];
+          if (conn) {
+            roadId = conn.toRoadId;
+            traffic.currentRoadId = roadId;
+            traffic.nearestTrackIdx = conn.toSampleIdx;
+            profile.direction = conn.toDir === 1 ? 'same' : 'oncoming';
+            profile.baseLaneOffset = profile.direction === 'same' ? 0.45 : -0.48;
+            profile.branchCooldown = 7.0;
+            roadSamples = track.getRoadSamples(roadId);
+            roadWidth = track.getRoadWidth(roadId);
+            sampleCount = roadSamples.length;
+            isRoundabout = roadId.startsWith('roundabout');
+            isClosed = roadId === 'main' || isRoundabout;
+            stepDir = profile.direction === 'same' ? 1 : -1;
+          }
         }
       } else if (stepDir === -1 && curIdx <= 3) {
-        const conn = track.connections.find((c) => c.fromRoadId === roadId && c.atEnd === 'start');
-        if (conn) {
-          roadId = conn.toRoadId;
-          traffic.currentRoadId = roadId;
-          traffic.nearestTrackIdx = conn.toSampleIdx;
-          profile.direction = conn.toDir === 1 ? 'same' : 'oncoming';
-          profile.baseLaneOffset = profile.direction === 'same' ? 0.45 : -0.48;
-          profile.branchCooldown = 7.0;
-          roadSamples = track.getRoadSamples(roadId);
-          roadWidth = track.getRoadWidth(roadId);
-          sampleCount = roadSamples.length;
-          isClosed = roadId === 'main' || roadId === 'roundabout';
-          stepDir = profile.direction === 'same' ? 1 : -1;
+        const matches = track.connections.filter((c) => c.fromRoadId === roadId && c.atEnd === 'start');
+        if (matches.length > 0) {
+          const conn = matches[(vehicleSeed + curIdx) % matches.length] ?? matches[0];
+          if (conn) {
+            roadId = conn.toRoadId;
+            traffic.currentRoadId = roadId;
+            traffic.nearestTrackIdx = conn.toSampleIdx;
+            profile.direction = conn.toDir === 1 ? 'same' : 'oncoming';
+            profile.baseLaneOffset = profile.direction === 'same' ? 0.45 : -0.48;
+            profile.branchCooldown = 7.0;
+            roadSamples = track.getRoadSamples(roadId);
+            roadWidth = track.getRoadWidth(roadId);
+            sampleCount = roadSamples.length;
+            isRoundabout = roadId.startsWith('roundabout');
+            isClosed = roadId === 'main' || isRoundabout;
+            stepDir = profile.direction === 'same' ? 1 : -1;
+          }
         }
       }
     } else if (profile.branchCooldown <= 0 && profile.direction === 'same') {
-      const aheadIdx = (curIdx + 3) % sampleCount;
+      const aheadIdx = (curIdx + 3) % Math.max(1, sampleCount);
+      const aheadMatches: typeof track.connections = [];
       for (let ci = 0; ci < track.connections.length; ci++) {
         const conn = track.connections[ci];
         if (conn.fromRoadId === roadId && conn.atEnd === 'loop' && conn.atSampleIdx === aheadIdx) {
-          const shouldBranch = ((traffic.colliderHandle + curIdx) % 5) < 2;
-          if (shouldBranch) {
+          aheadMatches.push(conn);
+        }
+      }
+      if (aheadMatches.length > 0) {
+        const shouldBranch = ((vehicleSeed + curIdx) % 5) < 2;
+        if (shouldBranch) {
+          const conn = aheadMatches[(vehicleSeed + curIdx) % aheadMatches.length] ?? aheadMatches[0];
+          if (conn) {
             roadId = conn.toRoadId;
             traffic.currentRoadId = roadId;
             traffic.nearestTrackIdx = conn.toSampleIdx;
@@ -188,12 +214,12 @@ export function computeTrafficVehicleInput(
             roadSamples = track.getRoadSamples(roadId);
             roadWidth = track.getRoadWidth(roadId);
             sampleCount = roadSamples.length;
-            isClosed = roadId === 'main' || roadId === 'roundabout';
+            isRoundabout = roadId.startsWith('roundabout');
+            isClosed = roadId === 'main' || isRoundabout;
             stepDir = profile.direction === 'same' ? 1 : -1;
-          } else {
-            profile.branchCooldown = 5.0;
           }
-          break;
+        } else {
+          profile.branchCooldown = 5.0;
         }
       }
     }
@@ -201,6 +227,7 @@ export function computeTrafficVehicleInput(
     // Check if this same-lane main-road vehicle should pull into an upcoming Gas Service Plaza
     if (
       gasTrafficMode !== 'off' &&
+      traffic.physics.dimensions.length <= 6.25 &&
       roadId === 'main' &&
       profile.direction === 'same' &&
       profile.fuelCooldownSec <= 0 &&
@@ -221,7 +248,7 @@ export function computeTrafficVehicleInput(
             }
           }
 
-          if (activeAtStation < 3 && (traffic.colliderHandle + si) % 3 !== 0) {
+          if (activeAtStation < 3 && (vehicleSeed + si) % 3 !== 0) {
             // Prefer front pumps or unoccupied lanes, never steal a pump player is already parked at
             let chosenPump: BuiltFuelPumpBay | null = null;
             const orderedPumps = [...st.pumpBays].sort((a, b) => b.pumpOrderInLane - a.pumpOrderInLane);
@@ -290,19 +317,22 @@ export function computeTrafficVehicleInput(
     profile.stuckTimer = Math.max(0, profile.stuckTimer - dt * 2);
   }
 
-  // Forward obstacle avoidance (respecting cars ahead & courteous horn yield)
+  // Forward obstacle avoidance using bumper-to-bumper clearance for cars, mini-boxes, trucks & buses
   const inStationManeuver = profile.fuelState === 'entering' || profile.fuelState === 'exiting';
-  const lateralMask = inStationManeuver ? 2.25 : 2.75;
+  const ownHalfLen = traffic.physics.dimensions.length * 0.5;
+  const ownHalfWid = traffic.physics.dimensions.width * 0.5;
+  const lateralMask = inStationManeuver ? Math.max(2.25, ownHalfWid + 1.1) : Math.max(2.75, ownHalfWid + 1.35);
   let closestGap = 999;
-  let desiredLane = roadId === 'roundabout' ? 0.25 : profile.baseLaneOffset;
+  let desiredLane = isRoundabout ? 0.25 : profile.baseLaneOffset;
 
   const pdx = playerPos.x - pos.x;
   const pdz = playerPos.z - pos.z;
   const pFwd = pdx * _fwd.x + pdz * _fwd.z;
   const pSide = pdx * _right.x + pdz * _right.z;
+  const gapPlayer = pFwd - (ownHalfLen + playerLength * 0.5);
 
-  if (pFwd > 0 && pFwd < 30 && Math.abs(pSide) < (inStationManeuver ? 2.3 : 2.9)) {
-    closestGap = Math.min(closestGap, pFwd);
+  if (pFwd > 0 && gapPlayer < 26 && Math.abs(pSide) < (inStationManeuver ? Math.max(2.3, ownHalfWid + 1.15) : Math.max(2.9, ownHalfWid + 1.45))) {
+    closestGap = Math.min(closestGap, Math.max(0, gapPlayer));
   }
 
   if (
@@ -323,10 +353,12 @@ export function computeTrafficVehicleInput(
     const dx = op.x - pos.x;
     const dz = op.z - pos.z;
     const dFwd = dx * _fwd.x + dz * _fwd.z;
-    if (dFwd > 0 && dFwd < 30) {
+    const gapOther = dFwd - (ownHalfLen + other.physics.dimensions.length * 0.5);
+    if (dFwd > 0 && gapOther < 26) {
       const dSide = dx * _right.x + dz * _right.z;
-      if (Math.abs(dSide) < lateralMask) {
-        closestGap = Math.min(closestGap, dFwd);
+      const otherLateral = Math.max(lateralMask, ownHalfWid + other.physics.dimensions.width * 0.5 + 0.35);
+      if (Math.abs(dSide) < otherLateral) {
+        closestGap = Math.min(closestGap, Math.max(0, gapOther));
       }
     }
   }
@@ -372,7 +404,7 @@ export function computeTrafficVehicleInput(
 
         if (distToPump < 2.2 || (toPumpLon <= 0.35 && distToPump < 4.4)) {
           profile.fuelState = 'fueling';
-          profile.fuelTimerSec = 8.0 + ((traffic.colliderHandle * 3) % 5);
+          profile.fuelTimerSec = 8.0 + ((vehicleSeed * 3) % 5);
           profile.fuelElapsedStateSec = 0;
           profile.stuckTimer = 0;
           desiredKmh = 0;
@@ -411,8 +443,8 @@ export function computeTrafficVehicleInput(
 
   if (profile.fuelState === 'cruise') {
     const safeCurIdx = THREE.MathUtils.clamp(traffic.nearestTrackIdx, 0, sampleCount - 1);
-    const lookSteps = roadId === 'roundabout' ? 4 : 7;
-    const farSteps = roadId === 'roundabout' ? 9 : 16;
+    const lookSteps = isRoundabout ? 4 : 7;
+    const farSteps = isRoundabout ? 9 : 16;
 
     const targetIdx = isClosed
       ? (safeCurIdx + stepDir * lookSteps + sampleCount) % sampleCount
@@ -435,17 +467,18 @@ export function computeTrafficVehicleInput(
     aimZ = targetSample.position.z + targetSample.right.z * lateralShift;
 
     const cornerCurv = Math.max(targetSample.curvature, farSample.curvature);
+    const heavyCap = traffic.physics.dimensions.length > 6.4 ? 58 : profile.cruiseKmh;
     const roadSpeedCap =
-      roadId === 'roundabout'
-        ? 38
+      isRoundabout
+        ? Math.min(heavyCap, 40)
         : roadId === 'main'
-          ? profile.cruiseKmh
-          : Math.min(profile.cruiseKmh, 56);
+          ? Math.min(profile.cruiseKmh, heavyCap)
+          : Math.min(profile.cruiseKmh, heavyCap, 56);
     desiredKmh =
       cornerCurv > 0.13
-        ? Math.min(roadSpeedCap, 44)
+        ? Math.min(roadSpeedCap, traffic.physics.dimensions.length > 6.4 ? 36 : 44)
         : cornerCurv > 0.075
-          ? Math.min(roadSpeedCap, 58)
+          ? Math.min(roadSpeedCap, traffic.physics.dimensions.length > 6.4 ? 48 : 58)
           : roadSpeedCap;
   }
 
@@ -462,8 +495,8 @@ export function computeTrafficVehicleInput(
     targetSteer = crossY >= 0 ? 1 : -1;
   }
 
-  const stopGap = inStationManeuver ? 8.2 : 11;
-  const slowGap = inStationManeuver ? 18 : 26;
+  const stopGap = inStationManeuver ? 3.8 : 6.0;
+  const slowGap = inStationManeuver ? 12.0 : 18.0;
   if (closestGap < stopGap) {
     desiredKmh = 0;
   } else if (closestGap < slowGap) {

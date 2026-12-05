@@ -681,6 +681,181 @@ export function getSharedLicensePlateTexture(renderer: THREE.WebGLRenderer): THR
   return tex;
 }
 
+let cachedScuderiaShieldTex: THREE.CanvasTexture | null = null;
+export function getSharedScuderiaShieldTexture(renderer: THREE.WebGLRenderer): THREE.CanvasTexture {
+  if (cachedScuderiaShieldTex) return cachedScuderiaShieldTex;
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 160;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, 128, 160);
+
+  // Shield path
+  ctx.beginPath();
+  ctx.moveTo(14, 16);
+  ctx.lineTo(114, 16);
+  ctx.lineTo(110, 88);
+  ctx.quadraticCurveTo(96, 130, 64, 150);
+  ctx.quadraticCurveTo(32, 130, 18, 88);
+  ctx.closePath();
+
+  const grad = ctx.createLinearGradient(0, 16, 0, 150);
+  grad.addColorStop(0, '#fde047');
+  grad.addColorStop(1, '#eab308');
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = '#18181b';
+  ctx.stroke();
+
+  // Top tricolor strip
+  ctx.fillStyle = '#16a34a';
+  ctx.fillRect(20, 22, 29, 9);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(49, 22, 30, 9);
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(79, 22, 29, 9);
+
+  // Stylized prancing silhouette
+  ctx.fillStyle = '#111827';
+  ctx.beginPath();
+  ctx.ellipse(65, 90, 13, 21, -0.35, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(54, 62, 8, 13, -0.45, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(46, 52, 9, 5, -0.25, 0, Math.PI * 2);
+  ctx.fill();
+  // Forelegs & hindlegs
+  ctx.lineWidth = 5;
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = '#111827';
+  ctx.beginPath();
+  ctx.moveTo(57, 74);
+  ctx.lineTo(39, 64);
+  ctx.moveTo(61, 79);
+  ctx.lineTo(42, 80);
+  ctx.moveTo(67, 106);
+  ctx.lineTo(54, 128);
+  ctx.moveTo(73, 102);
+  ctx.lineTo(84, 124);
+  ctx.moveTo(77, 94);
+  ctx.quadraticCurveTo(96, 82, 90, 62);
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  tex.userData.sharedTex = true;
+  cachedScuderiaShieldTex = tex;
+  return tex;
+}
+
+let cachedSpiderTachTex: THREE.CanvasTexture | null = null;
+export function getSharedSpiderTachTexture(renderer: THREE.WebGLRenderer): THREE.CanvasTexture {
+  if (cachedSpiderTachTex) return cachedSpiderTachTex;
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 192;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#090b10';
+  ctx.fillRect(0, 0, 512, 192);
+
+  // Left & Right TFT telemetry screens
+  for (const sx of [24, 344]) {
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(sx, 36, 144, 120);
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(sx, 36, 144, 120);
+  }
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = 'bold 26px Chakra Petch, monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText('RACE', 96, 88);
+  ctx.fillStyle = '#38bdf8';
+  ctx.font = 'bold 16px sans-serif';
+  ctx.fillText('CST OFF', 96, 122);
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 30px Chakra Petch, monospace';
+  ctx.fillText('000', 416, 88);
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = 'bold 14px sans-serif';
+  ctx.fillText('KM/H', 416, 118);
+
+  // Iconic central bright-yellow Ferrari 458 tachometer dial
+  ctx.fillStyle = '#facc15';
+  ctx.beginPath();
+  ctx.arc(256, 96, 72, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.lineWidth = 6;
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.stroke();
+
+  // Ticks & redline arc
+  ctx.strokeStyle = '#dc2626';
+  ctx.lineWidth = 8;
+  ctx.beginPath();
+  ctx.arc(256, 96, 56, -Math.PI * 0.12, Math.PI * 0.25);
+  ctx.stroke();
+
+  ctx.fillStyle = '#111827';
+  ctx.font = 'bold 20px Chakra Petch, monospace';
+  ctx.fillText('9', 298, 76);
+  ctx.fillText('10', 304, 108);
+  ctx.fillText('5', 256, 46);
+  ctx.fillText('1', 210, 124);
+
+  // Red needle
+  ctx.strokeStyle = '#dc2626';
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.moveTo(256, 96);
+  ctx.lineTo(224, 134);
+  ctx.stroke();
+
+  ctx.fillStyle = '#18181b';
+  ctx.beginPath();
+  ctx.arc(256, 96, 11, 0, Math.PI * 2);
+  ctx.fill();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  tex.userData.sharedTex = true;
+  cachedSpiderTachTex = tex;
+  return tex;
+}
+
+let cachedSpiderScriptTex: THREE.CanvasTexture | null = null;
+export function getSharedSpiderScriptTexture(renderer: THREE.WebGLRenderer): THREE.CanvasTexture {
+  if (cachedSpiderScriptTex) return cachedSpiderScriptTex;
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, 256, 64);
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'italic bold 36px Georgia, serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.shadowColor = 'rgba(0,0,0,0.45)';
+  ctx.shadowBlur = 4;
+  ctx.fillText('Ferrari', 128, 32);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  tex.userData.sharedTex = true;
+  cachedSpiderScriptTex = tex;
+  return tex;
+}
+
 export function createHighwayPortalTexture(
   renderer: THREE.WebGLRenderer,
   worldName: string,

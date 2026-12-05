@@ -181,69 +181,69 @@ function buildRiverConfig(spec: TrackSpec): RiverConfig | null {
 
   if (spec.id === 'river_canyon') {
     coords = [
-      [95, -520],
-      [155, -240],
-      [160, -35],
-      [165, 172],
-      [200, 500],
+      [141, -770],
+      [229, -355],
+      [237, -52],
+      [244, 255],
+      [296, 740],
     ];
     waterY = -1.4;
-    halfWidth = 22;
+    halfWidth = 24;
     waterHex = '#0891b2';
   } else if (spec.id === 'harbor_bridges') {
     coords = [
-      [135, -540],
-      [145, -252],
-      [140, -10],
-      [90, 198],
-      [75, 540],
+      [200, -799],
+      [215, -373],
+      [207, -15],
+      [133, 293],
+      [111, 799],
     ];
     waterY = -1.6;
-    halfWidth = 30;
+    halfWidth = 34;
     waterHex = '#0369a1';
   } else if (spec.id === 'modern_city') {
     coords = [
-      [140, -520],
-      [235, -205],
-      [490, -10],
-      [660, 260],
+      [207, -770],
+      [348, -303],
+      [725, -15],
+      [977, 385],
     ];
     waterY = -1.6;
-    halfWidth = 20;
+    halfWidth = 22;
     waterHex = '#0284c7';
   } else if (spec.id === 'forest_racing') {
     coords = [
-      [310, -460],
-      [275, -230],
-      [218, -60],
-      [210, 15],
-      [390, 20],
-      [640, 130],
+      [459, -681],
+      [407, -340],
+      [323, -89],
+      [311, 22],
+      [577, 30],
+      [947, 192],
     ];
     waterY = -1.5;
-    halfWidth = 15;
+    halfWidth = 17;
     waterHex = '#0d9488';
   } else if (spec.id === 'mountain_roads') {
     coords = [
-      [160, -490],
-      [170, -235],
-      [160, -85],
-      [247, 82],
-      [470, 340],
+      [237, -725],
+      [252, -348],
+      [237, -126],
+      [366, 121],
+      [696, 503],
     ];
     waterY = -1.6;
-    halfWidth = 18;
+    halfWidth = 20;
     waterHex = '#0284c7';
   } else if (spec.id === 'snow_alpine') {
     coords = [
-      [120, -560],
-      [132, -312],
-      [150, -110],
-      [205, 95],
-      [360, 440],
+      [178, -829],
+      [195, -462],
+      [222, -163],
+      [303, 141],
+      [533, 651],
     ];
     waterY = -1.5;
-    halfWidth = 20;
+    halfWidth = 22;
     waterHex = '#0ea5e9';
   }
 
@@ -387,7 +387,7 @@ export function buildProceduralTrack(
   const group = new THREE.Group();
   const points = spec.controlPoints.map(([x, y, z]) => new THREE.Vector3(x, y, z));
   const curve = new THREE.CatmullRomCurve3(points, true, 'catmullrom', 0.45);
-  const sampleCount = 360;
+  const sampleCount = 480;
   const totalLength = curve.getLength();
 
   const samples: TrackSample[] = [];
@@ -1662,8 +1662,8 @@ export function buildProceduralTrack(
   // 3. Extended Horizon Ground Terrain + Riverbed Carving + Flat Parking Pads
   const centerX = (minX + maxX) / 2;
   const centerZ = (minZ + maxZ) / 2;
-  const groundSize = 2900;
-  const groundSegs = river ? 156 : 120;
+  const groundSize = 4000;
+  const groundSegs = river ? 196 : 156;
   const groundGeo = new THREE.PlaneGeometry(groundSize, groundSize, groundSegs, groundSegs);
   groundGeo.rotateX(-Math.PI / 2);
   const gPos = groundGeo.attributes.position;
@@ -1706,7 +1706,7 @@ export function buildProceduralTrack(
 
   // Coastal ocean plane positioned cleanly outside cliff shoreline
   if (spec.id === 'coastal_highway') {
-    const waterGeo = new THREE.PlaneGeometry(3400, 3400);
+    const waterGeo = new THREE.PlaneGeometry(4400, 4400);
     waterGeo.rotateX(-Math.PI / 2);
     const waterMat = new THREE.MeshPhysicalMaterial({
       color: 0x0284c7,
@@ -1716,7 +1716,7 @@ export function buildProceduralTrack(
       clearcoatRoughness: 0.10,
     });
     const water = new THREE.Mesh(waterGeo, waterMat);
-    water.position.set(centerX + 560, -2.4, centerZ);
+    water.position.set(centerX + 820, -2.4, centerZ);
     group.add(water);
   }
 
@@ -1859,6 +1859,25 @@ export function buildProceduralTrack(
     }
   };
 
+  let netMinX = minX;
+  let netMaxX = maxX;
+  let netMinZ = minZ;
+  let netMaxZ = maxZ;
+  for (const r of roadNetwork.roads) {
+    for (const s of r.samples) {
+      if (s.position.x < netMinX) netMinX = s.position.x;
+      if (s.position.x > netMaxX) netMaxX = s.position.x;
+      if (s.position.z < netMinZ) netMinZ = s.position.z;
+      if (s.position.z > netMaxZ) netMaxZ = s.position.z;
+    }
+  }
+  for (const rb of roadNetwork.roundabouts) {
+    netMinX = Math.min(netMinX, rb.center.x - rb.outerRadius);
+    netMaxX = Math.max(netMaxX, rb.center.x + rb.outerRadius);
+    netMinZ = Math.min(netMinZ, rb.center.z - rb.outerRadius);
+    netMaxZ = Math.max(netMaxZ, rb.center.z + rb.outerRadius);
+  }
+
   return {
     group,
     samples,
@@ -1879,10 +1898,10 @@ export function buildProceduralTrack(
     secondaryOutlines: roadNetwork.secondaryOutlines,
     roundaboutOutlines: roadNetwork.roundaboutOutlines,
     bounds: {
-      minX: minX - 75,
-      maxX: maxX + 75,
-      minZ: minZ - 75,
-      maxZ: maxZ + 75,
+      minX: netMinX - 55,
+      maxX: netMaxX + 55,
+      minZ: netMinZ - 55,
+      maxZ: netMaxZ + 55,
     },
     sampleHeightAt,
     getRoadSamples,
@@ -2739,7 +2758,7 @@ function buildInstancedScenery(
   }
 
   // 1. Landscaped Roadside Parks (Grass Lawn, Stone Plaza, Fountain, Benches, Trees, Flowers, Visitors)
-  const parkTarget = Math.max(3, Math.round((spec.id === 'desert_highway' ? 3 : 6) * propFactor));
+  const parkTarget = Math.max(4, Math.round((spec.id === 'desert_highway' ? 4 : 8) * propFactor));
   interface ParkPlacement {
     x: number;
     y: number;
@@ -2876,12 +2895,12 @@ function buildInstancedScenery(
   // 2. Boutique & Resort Hotels (3 Distinct Designs: Setback Podium Tower, Twin-Wing Atrium Skybridge, Cylindrical Boutique Drum)
   const hotelCount =
     spec.id === 'modern_city' || spec.id === 'neon_night'
-      ? Math.round(18 * propFactor)
+      ? Math.round(24 * propFactor)
       : spec.id === 'coastal_highway' || spec.id === 'harbor_bridges'
-        ? Math.round(14 * propFactor)
+        ? Math.round(18 * propFactor)
         : spec.id === 'desert_highway' || spec.id === 'river_canyon'
-          ? Math.round(9 * propFactor)
-          : Math.round(8 * propFactor);
+          ? Math.round(12 * propFactor)
+          : Math.round(10 * propFactor);
 
   if (hotelCount > 0) {
     const hotelMat = buildFacadePbrMaterial(renderer, spec.isNight, 'hotel', 1.15);
@@ -3086,7 +3105,7 @@ function buildInstancedScenery(
   }
 
   // 3. Roadside Cafes (Storefront, Striped Awning, Glowing Window, Patio Deck, Tables, Umbrellas & Guests)
-  const cafeTarget = Math.max(6, Math.round((spec.id === 'desert_highway' ? 8 : 13) * propFactor));
+  const cafeTarget = Math.max(8, Math.round((spec.id === 'desert_highway' ? 10 : 17) * propFactor));
   if (cafeTarget > 0) {
     const cafeBodyGeo = new THREE.BoxGeometry(8.2, 3.8, 6.2);
     cafeBodyGeo.translate(0, 1.9, 0);
@@ -3211,7 +3230,7 @@ function buildInstancedScenery(
 
   // 4. Residential Homes & Neighborhoods (4 Distinct Designs with Real 3D Framed Windows, Mullions, Sills, Doors & Chimneys)
   const homeCount = Math.round(
-    (spec.id === 'desert_highway' ? 42 : spec.id === 'mountain_roads' || spec.id === 'snow_alpine' ? 52 : 82) *
+    (spec.id === 'desert_highway' ? 56 : spec.id === 'mountain_roads' || spec.id === 'snow_alpine' ? 68 : 112) *
       propFactor
   );
   if (homeCount > 0) {
@@ -3548,12 +3567,12 @@ function buildInstancedScenery(
   // 4B. Multi-Story Residential Apartments (3 Distinct Designs with Real 3D Balconies, Railings, Lobby Glass & Penthouses)
   const apartmentCount = Math.round(
     (spec.id === 'modern_city' || spec.id === 'neon_night'
-      ? 48
+      ? 64
       : spec.id === 'coastal_highway' || spec.id === 'harbor_bridges'
-        ? 36
+        ? 48
         : spec.id === 'forest_racing' || spec.id === 'river_canyon'
-          ? 26
-          : 20) * propFactor
+          ? 34
+          : 26) * propFactor
   );
   if (apartmentCount > 0) {
     const aptMat = buildFacadePbrMaterial(renderer, spec.isNight, 'apartment', 1.15);
@@ -3776,12 +3795,12 @@ function buildInstancedScenery(
   // 4C. Business Areas & Corporate Office Plazas (4 Distinct Modern Designs: Cantilever, Rotunda, Finned Octagon, Twin Skybridge)
   const businessCount = Math.round(
     (spec.id === 'modern_city' || spec.id === 'neon_night'
-      ? 42
+      ? 56
       : spec.id === 'coastal_highway' || spec.id === 'harbor_bridges'
-        ? 28
+        ? 36
         : spec.id === 'forest_racing' || spec.id === 'river_canyon'
-          ? 20
-          : 14) * propFactor
+          ? 26
+          : 18) * propFactor
   );
   if (businessCount > 0) {
     const bizMat = buildFacadePbrMaterial(renderer, spec.isNight, 'business', 1.18);
@@ -4010,7 +4029,7 @@ function buildInstancedScenery(
 
   // 4D-Pre. Commercial & Civic Buildings (3 Distinct Designs with Real 3D Framed Shopfront Plate-Glass & Upper Windows)
   const smallBldgCount = Math.round(
-    (spec.id === 'modern_city' || spec.id === 'neon_night' ? 56 : 30) * propFactor
+    (spec.id === 'modern_city' || spec.id === 'neon_night' ? 76 : 42) * propFactor
   );
   if (smallBldgCount > 0) {
     const sbMat = buildFacadePbrMaterial(renderer, spec.isNight, 'commercial', 1.12);
@@ -4206,7 +4225,7 @@ function buildInstancedScenery(
     spec.id === 'harbor_bridges'
   ) {
     const isUrban = spec.id === 'modern_city' || spec.id === 'neon_night';
-    const count = Math.round((isUrban ? 145 : 44) * propFactor);
+    const count = Math.round((isUrban ? 185 : 58) * propFactor);
     const towerMat = buildFacadePbrMaterial(renderer, spec.isNight, 'tower', 1.25);
     const spireMat = new THREE.MeshStandardMaterial({
       color: spec.isNight ? spec.accentColor : 0xdbeafe,

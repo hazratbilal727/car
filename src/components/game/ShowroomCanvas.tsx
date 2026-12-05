@@ -27,15 +27,16 @@ interface ExitingCarState {
   dirSign: number;
   progress: number;
   startYaw: number;
+  slideDistance: number;
 }
 
 function getOptimalGarageFraming(carId: string, outCamPos: THREE.Vector3, outTarget: THREE.Vector3) {
   const spec = getCarSpec(carId);
   const { width, height, length } = spec.physics.dimensions;
-  const maxSpan = Math.max(length * 0.92, width * 1.55, height * 2.1, 4.2);
+  const maxSpan = Math.max(length * 0.96, width * 1.65, height * 2.15, 4.2);
   const distScale = maxSpan / 4.45;
-  outCamPos.set(3.55 * distScale, 1.24 + height * 0.16, 4.05 * distScale);
-  outTarget.set(0, Math.max(0.46, height * 0.42), 0);
+  outCamPos.set(3.65 * distScale, 1.28 + height * 0.20, 4.15 * distScale);
+  outTarget.set(0, Math.max(0.46, height * 0.44), 0);
 }
 
 export function ShowroomCanvas({
@@ -114,8 +115,8 @@ export function ShowroomCanvas({
     keyLight.castShadow = !isSoftwareGl && quality !== 'low';
     keyLight.shadow.mapSize.set(1024, 1024);
     keyLight.shadow.camera.near = 1;
-    keyLight.shadow.camera.far = 26;
-    const d = 5.2;
+    keyLight.shadow.camera.far = 30;
+    const d = 7.8;
     keyLight.shadow.camera.left = -d;
     keyLight.shadow.camera.right = d;
     keyLight.shadow.camera.top = d;
@@ -161,7 +162,7 @@ export function ShowroomCanvas({
     scene.add(floor);
 
     // Outer showroom floor reflection ring & architectural light strips
-    const outerRingGeo = new THREE.RingGeometry(4.15, 4.22, 72);
+    const outerRingGeo = new THREE.RingGeometry(5.65, 5.74, 72);
     outerRingGeo.rotateX(-Math.PI / 2);
     const outerRingMat = new THREE.MeshBasicMaterial({
       color: 0x1e293b,
@@ -211,7 +212,7 @@ export function ShowroomCanvas({
     const turntableGroup = new THREE.Group();
     scene.add(turntableGroup);
 
-    const plinthGeo = new THREE.CylinderGeometry(3.62, 3.88, 0.07, 64);
+    const plinthGeo = new THREE.CylinderGeometry(5.05, 5.35, 0.07, 64);
     plinthGeo.translate(0, 0.035, 0);
     const plinthMat = new THREE.MeshStandardMaterial({
       color: 0x111722,
@@ -222,7 +223,7 @@ export function ShowroomCanvas({
     plinth.receiveShadow = true;
     turntableGroup.add(plinth);
 
-    const deckGeo = new THREE.CylinderGeometry(3.32, 3.44, 0.06, 64);
+    const deckGeo = new THREE.CylinderGeometry(4.70, 4.86, 0.06, 64);
     deckGeo.translate(0, 0.1, 0);
     const deckMat = new THREE.MeshStandardMaterial({
       color: 0x182030,
@@ -233,7 +234,7 @@ export function ShowroomCanvas({
     deck.receiveShadow = true;
     turntableGroup.add(deck);
 
-    const amberRingGeo = new THREE.RingGeometry(3.31, 3.37, 72);
+    const amberRingGeo = new THREE.RingGeometry(4.68, 4.75, 72);
     amberRingGeo.rotateX(-Math.PI / 2);
     const amberRingMat = new THREE.MeshBasicMaterial({
       color: 0xf59e0b,
@@ -243,7 +244,7 @@ export function ShowroomCanvas({
     amberRing.position.y = 0.132;
     turntableGroup.add(amberRing);
 
-    const innerRingGeo = new THREE.RingGeometry(2.65, 2.68, 64);
+    const innerRingGeo = new THREE.RingGeometry(3.85, 3.89, 64);
     innerRingGeo.rotateX(-Math.PI / 2);
     const innerRingMat = new THREE.MeshBasicMaterial({
       color: 0x334155,
@@ -257,7 +258,7 @@ export function ShowroomCanvas({
     controls.target.copy(desiredTarget);
     controls.enablePan = false;
     controls.minDistance = 3.1;
-    controls.maxDistance = 8.4;
+    controls.maxDistance = 15.5;
     controls.minPolarAngle = 0.22;
     controls.maxPolarAngle = Math.PI / 2 - 0.06;
     controls.enableDamping = !isSoftwareGl;
@@ -382,7 +383,7 @@ export function ShowroomCanvas({
         refs.exitingRig.progress += dt / 0.24;
         const p = Math.min(1, refs.exitingRig.progress);
         const eased = 1 - Math.pow(1 - p, 2);
-        const slideDist = -refs.exitingRig.dirSign * 5.2 * eased;
+        const slideDist = -refs.exitingRig.dirSign * refs.exitingRig.slideDistance * eased;
         const sc = Math.max(0.75, 1 - 0.16 * eased);
 
         refs.exitingRig.rig.root.position.set(
@@ -474,21 +475,6 @@ export function ShowroomCanvas({
       refs.exitingRig = null;
     }
 
-    if (refs.carRig) {
-      if (isCarSwitch && dirSign !== 0) {
-        refs.exitingRig = {
-          rig: refs.carRig,
-          dirSign,
-          progress: 0,
-          startYaw: refs.carYaw,
-        };
-      } else {
-        refs.scene.remove(refs.carRig.root);
-        refs.carRig.dispose();
-      }
-      refs.carRig = null;
-    }
-
     const spec = getCarSpec(activeCarId);
     const cfg = carConfigs[activeCarId] ?? {
       paintColor: spec.defaultColor,
@@ -499,6 +485,23 @@ export function ShowroomCanvas({
       spoiler: spec.defaultSpoiler,
       upgrades: { engine: 1, handling: 1, braking: 1, nitro: 1 },
     };
+
+    if (refs.carRig) {
+      if (isCarSwitch && dirSign !== 0) {
+        const prevLen = prevId ? getCarSpec(prevId).physics.dimensions.length : 4.8;
+        refs.exitingRig = {
+          rig: refs.carRig,
+          dirSign,
+          progress: 0,
+          startYaw: refs.carYaw,
+          slideDistance: Math.max(5.4, prevLen * 1.15, spec.physics.dimensions.length * 1.05),
+        };
+      } else {
+        refs.scene.remove(refs.carRig.root);
+        refs.carRig.dispose();
+      }
+      refs.carRig = null;
+    }
 
     const rig = createProceduralCar(spec, cfg, {
       renderer: refs.renderer,
@@ -512,7 +515,7 @@ export function ShowroomCanvas({
     rig.reverseLightMaterial.emissiveIntensity = 0.25;
 
     if (isCarSwitch && dirSign !== 0) {
-      refs.enterOffsetX = dirSign * 4.8;
+      refs.enterOffsetX = dirSign * Math.max(4.8, spec.physics.dimensions.length * 1.08);
       refs.enterScale = 0.88;
       refs.carYaw = 0.48 - dirSign * 0.28;
       refs.idlePauseUntil = refs.elapsed + 0.8;
